@@ -9,13 +9,14 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * AES-GCM ciphertext format of the OLD Quonfig secrets ({@code decryptWith} values).
  *
+ * <p>Wire format: {@code DATA--IV--AUTH_TAG}, where each segment is hex-encoded. The key is also a
+ * hex string (32 bytes / AES-256 in production). Both segments and the key are hex-decoded
+ * case-insensitively, mirroring sdk-go's behavior.
+ *
  * @deprecated The SDK no longer reads {@code decryptWith} values: secrets are qf1 values in the
  *     workspace's {@code secrets/} directory, decrypted with the {@code QUONFIG_KEYSET*}
  *     environment variables. Nothing in the SDK calls this class; it is kept only so code that
  *     called it directly still compiles, and will be removed in a future major version.
- *     <p>Wire format: {@code DATA--IV--AUTH_TAG}, where each segment is hex-encoded. The key is
- *     also a hex string (32 bytes / AES-256 in production). Both segments and the key are
- *     hex-decoded case-insensitively, mirroring sdk-go's behavior.
  */
 @Deprecated
 public final class Encryption {
