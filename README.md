@@ -19,12 +19,12 @@ Replace the version below with the latest from [Maven Central](https://central.s
 
 ```kotlin
 dependencies {
-    implementation("com.quonfig:sdk-java:2.4.1")
+    implementation("com.quonfig:sdk-java:2.5.0")
     // optional, depending on which logging library you use:
-    runtimeOnly("com.quonfig:sdk-java-logback:2.4.1")
-    runtimeOnly("com.quonfig:sdk-java-log4j2:2.4.1")
+    runtimeOnly("com.quonfig:sdk-java-logback:2.5.0")
+    runtimeOnly("com.quonfig:sdk-java-log4j2:2.5.0")
     // optional, for Micronaut apps:
-    implementation("com.quonfig:sdk-java-micronaut:2.4.1")
+    implementation("com.quonfig:sdk-java-micronaut:2.5.0")
 }
 ```
 
@@ -34,7 +34,7 @@ dependencies {
 <dependency>
     <groupId>com.quonfig</groupId>
     <artifactId>sdk-java</artifactId>
-    <version>2.4.1</version>
+    <version>2.5.0</version>
 </dependency>
 ```
 
@@ -156,7 +156,7 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
 - **The old format is no longer read.** A value that still carries `decryptWith` (the old
   `configs/` secrets keyed by `QUONFIG_ENCRYPTION_KEY*` configs) now fails like a value that cannot
   be decrypted, instead of being decrypted. Move it to `secrets/` with the `qfg` CLI.
-- **Minimum version.** Only this release and later read secrets. An older sdk-java never opens
+- **Minimum version.** Only sdk-java 2.5.0 and later read secrets. An older sdk-java never opens
   `secrets/` in datadir mode: a key that exists only in `secrets/` is missing, and a key that also
   has an old copy in `configs/` serves that old copy. Over the network an older SDK returns the raw
   `qf1:` string as the value. Upgrade every backend service that reads a secret before you create
