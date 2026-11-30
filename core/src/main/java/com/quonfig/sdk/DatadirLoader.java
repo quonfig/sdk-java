@@ -120,9 +120,23 @@ public final class DatadirLoader {
   private static ConfigRow parseConfigNode(JsonNode root, ConfigType forcedType) {
     String key = requiredText(root, "key", null);
     String id = root.hasNonNull("id") ? root.get("id").asText() : key;
-    ConfigType parsedType = parseConfigType(requiredText(root, "type", key));
-    ConfigType type = forcedType != null ? forcedType : parsedType;
-    ValueType valueType = ValueDecoder.parseValueType(requiredText(root, "valueType", key));
+    // The directory decides a secret's type, so a document from secrets/ needs no type field.
+    ConfigType type =
+        forcedType != null ? forcedType : parseConfigType(requiredText(root, "type", key));
+    // A secret is always a string (qf1 spec 10.2). A missing or other valueType, and a rule value
+    // that is not a plain string (weighted, provided, ...), fail only that value as qf1 malformed
+    // when it is read; never the load.
+    String secretShapeError = null;
+    ValueType valueType;
+    if (type == ConfigType.SECRET) {
+      JsonNode declared = root.get("valueType");
+      if (declared == null || !declared.isTextual() || !"string".equals(declared.asText())) {
+        secretShapeError = "a secret's valueType must be \"string\"";
+      }
+      valueType = ValueType.STRING;
+    } else {
+      valueType = ValueDecoder.parseValueType(requiredText(root, "valueType", key));
+    }
     boolean sendToClientSdk =
         type == ConfigType.FEATURE_FLAG
             || (root.hasNonNull("sendToClientSdk") && root.get("sendToClientSdk").asBoolean());
@@ -146,7 +160,48 @@ public final class DatadirLoader {
     if (singleEnv.isObject() && singleEnv.hasNonNull("id")) {
       envs.add(parseEnvironment(singleEnv, valueType, key));
     }
+    if (type == ConfigType.SECRET) {
+      defaultRules = new RuleSet(checkSecretRules(defaultRules.rules(), secretShapeError));
+      List<Environment> checked = new ArrayList<>(envs.size());
+      for (Environment e : envs) {
+        checked.add(new Environment(e.id(), checkSecretRules(e.rules(), secretShapeError)));
+      }
+      envs = checked;
+    }
     return new ConfigRow(id, key, type, valueType, sendToClientSdk, defaultRules, envs);
+  }
+
+  /**
+   * Marker payload for a secret value of the wrong shape. The resolver fails any non-string secret
+   * payload as {@code qf1 malformed} and reads the reason from this key (Resolver.resolveSecret).
+   */
+  static final String SHAPE_ERROR_KEY = "qf1.shapeError";
+
+  private static List<Rule> checkSecretRules(List<Rule> rules, String shapeError) {
+    List<Rule> out = new ArrayList<>(rules.size());
+    for (Rule r : rules) {
+      Value v = r.value();
+      String error = shapeError;
+      if (error == null && v != null && v.type() != ValueType.STRING) {
+        error =
+            "a secret value must be a plain string, not "
+                + v.type().name().toLowerCase(java.util.Locale.ROOT);
+      }
+      if (error == null || v == null) {
+        out.add(r);
+        continue;
+      }
+      // Keep decryptWith, so a leftover old value still fails with the decryptWith error (R1).
+      out.add(
+          new Rule(
+              r.criteria(),
+              new Value(
+                  ValueType.STRING,
+                  java.util.Map.of(SHAPE_ERROR_KEY, error),
+                  true,
+                  v.decryptWith())));
+    }
+    return out;
   }
 
   /**

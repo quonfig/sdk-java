@@ -118,10 +118,10 @@ public final class Resolver {
     Object payload = val.value();
     if (!(payload instanceof String)) {
       // DatadirLoader marks a secret value of the wrong shape (valueType, weighted, provided) with
-      // a fixed reason under "qf1.invalidSecret"; anything else non-string gets the generic text.
+      // a fixed reason under "qf1.shapeError"; anything else non-string gets the generic text.
       Object reason =
           payload instanceof java.util.Map
-              ? ((java.util.Map<?, ?>) payload).get("qf1.invalidSecret")
+              ? ((java.util.Map<?, ?>) payload).get("qf1.shapeError")
               : null;
       throw new ResolverException(
           ResolverException.Kind.UNABLE_TO_DECRYPT,

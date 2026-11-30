@@ -635,25 +635,147 @@ class Qf1SecretsClientTest {
     }
   }
 
-  @Test
-  void aRuntimeWithoutX25519FailsOnlySecretReads() throws Exception {
-    java.lang.reflect.Field f =
-        Class.forName("com.quonfig.sdk.eval.Qf1Reader").getDeclaredField("keyAgreementAlgorithm");
-    f.setAccessible(true);
-    Object saved = f.get(null);
-    try (Quonfig q = corpusClient(keysetEnv, null)) {
-      f.set(null, "X25519-NOT-PROVIDED");
-      assertEquals("my-test-value", q.getString("my-test-key", null));
-      assertEquals("d", q.getString("qf1.secret.short", "d"));
-      QuonfigDecryptionException e =
-          assertThrows(
-              QuonfigDecryptionException.class, () -> q.getStringOrThrow("qf1.secret.short"));
-      assertTrue(e.getMessage().contains("FIPS"), e.getMessage());
-      assertFalse(e.getMessage().contains("not a qf1 private key"), e.getMessage());
-      f.set(null, saved);
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = com.quonfig.sdk.eval.Qf1TestProviders.Refusal.class,
+      names = {
+        "INIT_INVALID_KEY",
+        "INIT_PROVIDER_EXCEPTION",
+        "KEY_FACTORY_PROVIDER_EXCEPTION",
+        "KEY_FACTORY_INVALID_SPEC"
+      })
+  void aProviderThatRefusesX25519FailsOnlySecretReadsThroughEveryGetter(
+      com.quonfig.sdk.eval.Qf1TestProviders.Refusal refusal) throws Exception {
+    CaptureLogger log = new CaptureLogger();
+    try (Quonfig q = corpusClient(keysetEnv, log)) {
+      com.quonfig.sdk.eval.Qf1TestProviders.withRefusingProvider(
+          refusal,
+          () -> {
+            assertEquals("my-test-value", q.getString("my-test-key", null));
+            // Non-throwing getters: default and Reason.ERROR, never an exception.
+            assertEquals("d", q.getString("qf1.secret.short", "d"));
+            EvaluationDetails<String> d = q.getStringDetails("qf1.secret.short", "d");
+            assertEquals(Reason.ERROR, d.reason());
+            assertEquals("d", d.value());
+            assertFalse(
+                String.valueOf(d.errorMessage())
+                    .contains(com.quonfig.sdk.eval.Qf1TestProviders.LIBRARY_TEXT),
+                d.errorMessage());
+            // The throwing getter throws the decryption exception by contract.
+            QuonfigDecryptionException e =
+                assertThrows(
+                    QuonfigDecryptionException.class, () -> q.getStringOrThrow("qf1.secret.short"));
+            assertEquals("decrypt_failed", e.errorClass());
+            assertTrue(e.getMessage().contains("FIPS"), e.getMessage());
+            for (Throwable t = e; t != null; t = t.getCause()) {
+              assertFalse(
+                  t.toString().contains(com.quonfig.sdk.eval.Qf1TestProviders.LIBRARY_TEXT),
+                  t.toString());
+              assertFalse(t.toString().contains("not a qf1 private key"), t.toString());
+            }
+          });
+      // Restored provider: not cached, the same client reads it.
       assertEquals("hello", q.getString("qf1.secret.short", null));
-    } finally {
-      f.set(null, saved);
+    }
+    for (String line : log.lines()) {
+      assertFalse(line.contains(com.quonfig.sdk.eval.Qf1TestProviders.LIBRARY_TEXT), line);
+    }
+  }
+
+  // ----- N2 / N3: the directory decides the type; a secret's value shape is per-value -----
+
+  @Test
+  void aSecretDocumentWithNoTypeFieldLoadsFromSecrets(@TempDir Path tmp) throws Exception {
+    JsonNode p = firstPositive();
+    Path ws = workspace(tmp);
+    String doc =
+        secretDoc("nt", "secret", p.get("ciphertext").asText(), true)
+            .replace("\"type\":\"secret\",", "");
+    assertFalse(doc.contains("\"type\":\"secret\""), doc);
+    Files.writeString(ws.resolve("secrets/nt.json"), doc);
+    try (Quonfig q = tempClient(ws, k -> Optional.ofNullable(keysetEnv.get(k)), null)) {
+      assertEquals(p.get("plaintext").asText(), q.getString("nt", null));
+    }
+  }
+
+  @Test
+  void aSecretWhoseShapeIsNotAStringValueFailsThatValueAsMalformed(@TempDir Path tmp)
+      throws Exception {
+    JsonNode p = firstPositive();
+    String ct = p.get("ciphertext").asText();
+    String good = secretDoc("ok", "secret", ct, true);
+    Map<String, String> bad = new java.util.LinkedHashMap<>();
+    bad.put(
+        "vt.int",
+        good.replace("\"key\":\"ok\"", "\"key\":\"vt.int\"")
+            .replace("\"valueType\":\"string\"", "\"valueType\":\"int\""));
+    bad.put(
+        "vt.absent",
+        good.replace("\"key\":\"ok\"", "\"key\":\"vt.absent\"")
+            .replace("\"valueType\":\"string\",", ""));
+    bad.put(
+        "val.weighted",
+        good.replace("\"key\":\"ok\"", "\"key\":\"val.weighted\"")
+            .replace(
+                "\"value\":{\"type\":\"string\",\"value\":\"" + ct + "\",\"confidential\":true}",
+                "\"value\":{\"type\":\"weighted_values\",\"value\":{\"weightedValues\":[{\"weight\":1,"
+                    + "\"value\":{\"type\":\"string\",\"value\":\""
+                    + ct
+                    + "\",\"confidential\":true}}],\"hashByPropertyName\":\"user.key\"}}"));
+    bad.put(
+        "val.provided",
+        good.replace("\"key\":\"ok\"", "\"key\":\"val.provided\"")
+            .replace(
+                "\"value\":{\"type\":\"string\",\"value\":\"" + ct + "\",\"confidential\":true}",
+                "\"value\":{\"type\":\"provided\",\"value\":{\"source\":\"ENV_VAR\",\"lookup\":\"QUONFIG_KEYSET_TEST\"}}"));
+    bad.put(
+        "val.int",
+        good.replace("\"key\":\"ok\"", "\"key\":\"val.int\"")
+            .replace(
+                "\"value\":{\"type\":\"string\",\"value\":\"" + ct + "\",\"confidential\":true}",
+                "\"value\":{\"type\":\"int\",\"value\":7}"));
+    for (Map.Entry<String, String> e : bad.entrySet()) {
+      assertFalse(e.getValue().equals(good), e.getKey());
+    }
+
+    Path ws = workspace(tmp);
+    Files.writeString(ws.resolve("secrets/ok.json"), good);
+    for (Map.Entry<String, String> e : bad.entrySet()) {
+      Files.writeString(ws.resolve("secrets/" + e.getKey() + ".json"), e.getValue());
+    }
+    StringBuilder wire = new StringBuilder();
+    wire.append("{\"meta\":{\"version\":\"v1\",\"environment\":\"production\"},\"configs\":[");
+    wire.append(good);
+    for (String v : bad.values()) {
+      // On the wire the type field says secret (valueType may still be wrong or absent).
+      wire.append(",").append(v.contains("\"type\":\"secret\"") ? v : v);
+    }
+    wire.append("]}");
+    ConfigEnvelope envelope = MAPPER.readValue(wire.toString(), ConfigEnvelope.class);
+
+    for (int mode = 0; mode < 2; mode++) {
+      Quonfig q =
+          mode == 0
+              ? tempClient(ws, k -> Optional.ofNullable(keysetEnv.get(k)), null)
+              : new Quonfig(
+                  Options.builder()
+                      .datafileEnvelope(envelope)
+                      .envLookup(k -> Optional.ofNullable(keysetEnv.get(k)))
+                      .disableTelemetry(true)
+                      .enableQuonfigUserContext(false)
+                      .build());
+      try {
+        assertEquals(p.get("plaintext").asText(), q.getString("ok", null), "mode " + mode);
+        for (String key : bad.keySet()) {
+          assertEquals("d", q.getString(key, "d"), key + " mode " + mode);
+          QuonfigDecryptionException ex =
+              assertThrows(QuonfigDecryptionException.class, () -> q.getStringOrThrow(key), key);
+          assertEquals("malformed", ex.errorClass(), key + ": " + ex.getMessage());
+          assertFalse(ex.getMessage().contains(p.get("plaintext").asText()), ex.getMessage());
+        }
+      } finally {
+        q.close();
+      }
     }
   }
 
