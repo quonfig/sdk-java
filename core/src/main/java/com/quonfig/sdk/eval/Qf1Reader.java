@@ -12,6 +12,7 @@ import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.spec.NamedParameterSpec;
 import java.security.spec.XECPrivateKeySpec;
@@ -26,12 +27,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.LongAdder;
 import java.util.regex.Pattern;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
+import javax.crypto.NoSuchPaddingException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -122,18 +123,46 @@ final class Qf1Reader {
   /** X25519 base point u = 9, little-endian. */
   private static final byte[] BASE_POINT = basePoint();
 
+  /**
+   * Where the reader gets its X25519 JCA objects. Package-private hook: production uses {@link
+   * #DEFAULT_JCA}; tests inject a counting or refusing one per reader, so there is no mutable
+   * global state.
+   */
+  interface Jca {
+    KeyAgreement x25519Agreement() throws GeneralSecurityException;
+
+    KeyFactory xdhFactory() throws GeneralSecurityException;
+  }
+
+  /** The runtime's installed providers. */
+  static final Jca DEFAULT_JCA =
+      new Jca() {
+        @Override
+        public KeyAgreement x25519Agreement() throws GeneralSecurityException {
+          return KeyAgreement.getInstance("X25519");
+        }
+
+        @Override
+        public KeyFactory xdhFactory() throws GeneralSecurityException {
+          return KeyFactory.getInstance("XDH");
+        }
+      };
+
   private final Resolver.EnvLookup envLookup;
+  private final Jca jca;
   private final Map<String, CachedKeyset> cache = new ConcurrentHashMap<>();
 
   /** Most keyset names cached per reader; names are writer-chosen, so the map is bounded. */
   static final int MAX_CACHED_KEYSETS = 64;
 
-  /** X25519 operations performed, process-wide (tests only: proves the keyset cache hits). */
-  static final LongAdder KEY_AGREEMENTS = new LongAdder();
-
   Qf1Reader(Resolver.EnvLookup envLookup) {
+    this(envLookup, DEFAULT_JCA);
+  }
+
+  Qf1Reader(Resolver.EnvLookup envLookup, Jca jca) {
     if (envLookup == null) throw new IllegalArgumentException("envLookup is required");
     this.envLookup = envLookup;
+    this.jca = jca;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -148,17 +177,17 @@ final class Qf1Reader {
     Ciphertext ct = parse(value);
     try {
       return decryptParsed(ct);
-    } catch (AlgorithmUnavailable u) {
+    } catch (JcaRefusal u) {
       // The runtime's JCA provider refuses an algorithm (for example a FIPS-restricted provider
       // without X25519). Nothing is wrong with the value or the keyset; say so, per value.
       throw new Qf1Exception(
           ErrorClass.DECRYPT_FAILED,
-          "this Java runtime does not provide "
+          "this Java runtime refused "
               + u.algorithm
               + " (a restricted JCA provider, for example FIPS mode), so it cannot read qf1"
-              + " secrets; the keyset "
+              + " secrets; the value and the "
               + shown(ct.keyset)
-              + " and its entries were not checked");
+              + " entries are not at fault");
     }
   }
 
@@ -195,11 +224,14 @@ final class Qf1Reader {
     }
     CachedKeyset fresh;
     try {
-      fresh = new CachedKeyset(digest, parseKeyset(name, value), null, null);
+      fresh = new CachedKeyset(digest, parseKeyset(name, value, jca), null, null);
     } catch (Qf1Exception e) {
       fresh = new CachedKeyset(digest, null, e.errorClass(), e.detail());
     }
-    if (cache.containsKey(name) || cache.size() < MAX_CACHED_KEYSETS) cache.put(name, fresh);
+    synchronized (cache) {
+      // Check and put under one lock, so concurrent first reads cannot grow past the bound.
+      if (cache.containsKey(name) || cache.size() < MAX_CACHED_KEYSETS) cache.put(name, fresh);
+    }
     return fresh.get();
   }
 
@@ -380,10 +412,12 @@ final class Qf1Reader {
   static final class Keyset {
     final String name;
     final Map<String, HeldKey> keys;
+    private final Jca jca;
 
-    Keyset(String name, Map<String, HeldKey> keys) {
+    Keyset(String name, Map<String, HeldKey> keys, Jca jca) {
       this.name = name;
       this.keys = keys;
+      this.jca = jca;
     }
 
     /** Held fingerprints, sorted. Fingerprints are public. */
@@ -407,7 +441,7 @@ final class Qf1Reader {
                 + String.join(" ", fingerprints())
                 + "]");
       }
-      byte[] shared = x25519(held.privateKey, ct.ephemeral);
+      byte[] shared = x25519(jca, held.privateKey, ct.ephemeral);
       if (shared == null) {
         throw new Qf1Exception(
             ErrorClass.INVALID_EPHEMERAL_KEY,
@@ -447,6 +481,11 @@ final class Qf1Reader {
 
   /** Parses the value of the env var named {@code name} (6.2 steps 2 to 5). */
   static Keyset parseKeyset(String name, String value) throws Qf1Exception {
+    return parseKeyset(name, value, DEFAULT_JCA);
+  }
+
+  /** {@link #parseKeyset(String, String)} with the given JCA source. */
+  static Keyset parseKeyset(String name, String value, Jca jca) throws Qf1Exception {
     List<String> entries = new ArrayList<>();
     for (String piece : value.split(",", -1)) {
       String p = stripEnvWhitespace(piece);
@@ -455,39 +494,41 @@ final class Qf1Reader {
     if (entries.isEmpty()) {
       throw new Qf1Exception(ErrorClass.KEYSET_MISSING, shown(name) + " is set but holds no keys");
     }
-    Map<String, HeldKey> keys = new LinkedHashMap<>();
-    for (int i = 0; i < entries.size(); i++) {
-      byte[] raw;
-      try {
-        raw = parsePrivateKeyEntry(entries.get(i));
-      } catch (Qf1Exception e) {
-        throw new Qf1Exception(
-            ErrorClass.KEYSET_INVALID,
-            shown(name) + " entry " + (i + 1) + " is not a qf1 private key");
+    // Spec 6.2 step 4 before step 5: every entry must parse before any key is derived, so a bad
+    // entry is keyset_invalid even on a runtime that would refuse the derivation.
+    List<byte[]> raws = new ArrayList<>(entries.size());
+    try {
+      for (int i = 0; i < entries.size(); i++) {
+        try {
+          raws.add(parsePrivateKeyEntry(entries.get(i)));
+        } catch (Qf1Exception e) {
+          throw new Qf1Exception(
+              ErrorClass.KEYSET_INVALID,
+              shown(name) + " entry " + (i + 1) + " is not a qf1 private key");
+        }
       }
-      PrivateKey priv;
-      byte[] pub;
-      try {
-        priv = privateKey(raw);
-        pub = x25519(priv, BASE_POINT);
-      } finally {
-        Arrays.fill(raw, (byte) 0);
+      Map<String, HeldKey> keys = new LinkedHashMap<>();
+      for (byte[] raw : raws) {
+        PrivateKey priv = privateKey(jca, raw);
+        byte[] pub = x25519(jca, priv, BASE_POINT);
+        if (pub == null) {
+          // X25519(k, 9) is never zero for a clamped k; reaching this is a platform bug.
+          throw new IllegalStateException("qf1: X25519 base-point multiplication returned zero");
+        }
+        String fp = fingerprint(pub);
+        HeldKey existing = keys.get(fp);
+        if (existing != null) {
+          if (MessageDigest.isEqual(existing.publicKey, pub)) continue; // same key, collapse (4)
+          throw new Qf1Exception(
+              ErrorClass.KEYSET_INVALID,
+              shown(name) + " holds two different keys with fingerprint " + fp);
+        }
+        keys.put(fp, new HeldKey(priv, pub));
       }
-      if (pub == null) {
-        // X25519(k, 9) is never zero for a clamped k; reaching this is a platform bug.
-        throw new IllegalStateException("qf1: X25519 base-point multiplication returned zero");
-      }
-      String fp = fingerprint(pub);
-      HeldKey existing = keys.get(fp);
-      if (existing != null) {
-        if (MessageDigest.isEqual(existing.publicKey, pub)) continue; // same key, collapse (4)
-        throw new Qf1Exception(
-            ErrorClass.KEYSET_INVALID,
-            shown(name) + " holds two different keys with fingerprint " + fp);
-      }
-      keys.put(fp, new HeldKey(priv, pub));
+      return new Keyset(name, Map.copyOf(keys), jca);
+    } finally {
+      for (byte[] raw : raws) Arrays.fill(raw, (byte) 0);
     }
-    return new Keyset(name, Map.copyOf(keys));
   }
 
   /** {@code lowercase-hex(SHA-256(pub)[0:4])} (spec 4). */
@@ -499,30 +540,33 @@ final class Qf1Reader {
   // Primitives (spec 5)
   // ---------------------------------------------------------------------------------------------
 
-  /** A JCA algorithm the runtime refuses (no provider for it). Never cached; per value. */
-  static final class AlgorithmUnavailable extends RuntimeException {
+  /**
+   * The runtime's JCA provider refused an algorithm or a key (no provider, a FIPS-restricted
+   * provider). Carries only the fixed algorithm name, never library text. Never cached; per value.
+   */
+  static final class JcaRefusal extends RuntimeException {
     private static final long serialVersionUID = 1L;
     final String algorithm;
 
-    AlgorithmUnavailable(String algorithm) {
-      super("qf1: this Java runtime does not provide " + algorithm, null, false, false);
+    JcaRefusal(String algorithm) {
+      super("qf1: this Java runtime refused " + algorithm, null, false, false);
       this.algorithm = algorithm;
     }
   }
 
-  /** The X25519 KeyAgreement algorithm name. A test seam only, to simulate a FIPS provider. */
-  static volatile String keyAgreementAlgorithm = "X25519";
-
   /** A JDK X25519 private key from the raw 32-byte scalar; the JDK clamps it at use (5.2). */
   static PrivateKey privateKey(byte[] raw) {
+    return privateKey(DEFAULT_JCA, raw);
+  }
+
+  static PrivateKey privateKey(Jca jca, byte[] raw) {
     try {
-      return KeyFactory.getInstance("XDH")
+      return jca.xdhFactory()
           .generatePrivate(new XECPrivateKeySpec(NamedParameterSpec.X25519, raw));
-    } catch (NoSuchAlgorithmException e) {
-      throw new AlgorithmUnavailable("XDH key factory (X25519)");
-    } catch (GeneralSecurityException e) {
-      throw new IllegalStateException(
-          "qf1: X25519 is unavailable (" + e.getClass().getSimpleName() + ")");
+    } catch (GeneralSecurityException | ProviderException e) {
+      // Any 32 bytes are a valid X25519 scalar (5.2): a refusal here is the runtime's, not the
+      // entry's (no provider, a restricted provider, or one that rejects the key spec).
+      throw new JcaRefusal("X25519 keys");
     }
   }
 
@@ -534,32 +578,36 @@ final class Qf1Reader {
    * #parse} has already rejected (3.5 step 6), so building u from all 32 bytes cannot diverge.
    */
   static byte[] x25519(PrivateKey priv, byte[] uLittleEndian) {
+    return x25519(DEFAULT_JCA, priv, uLittleEndian);
+  }
+
+  static byte[] x25519(Jca jca, PrivateKey priv, byte[] uLittleEndian) {
+    byte[] be = new byte[KEY_LENGTH];
+    for (int i = 0; i < KEY_LENGTH; i++) be[i] = uLittleEndian[KEY_LENGTH - 1 - i];
     try {
-      byte[] be = new byte[KEY_LENGTH];
-      for (int i = 0; i < KEY_LENGTH; i++) be[i] = uLittleEndian[KEY_LENGTH - 1 - i];
       KeyFactory xdh;
-      try {
-        xdh = KeyFactory.getInstance("XDH");
-      } catch (NoSuchAlgorithmException e) {
-        throw new AlgorithmUnavailable("XDH key factory (X25519)");
-      }
-      PublicKey pub =
-          xdh.generatePublic(
-              new XECPublicKeySpec(NamedParameterSpec.X25519, new BigInteger(1, be)));
-      String alg = keyAgreementAlgorithm;
+      PublicKey pub;
       KeyAgreement ka;
       try {
-        ka = KeyAgreement.getInstance(alg);
-      } catch (NoSuchAlgorithmException e) {
-        throw new AlgorithmUnavailable(alg + " key agreement");
+        xdh = jca.xdhFactory();
+        pub =
+            xdh.generatePublic(
+                new XECPublicKeySpec(NamedParameterSpec.X25519, new BigInteger(1, be)));
+        ka = jca.x25519Agreement();
+        ka.init(priv);
+      } catch (GeneralSecurityException e) {
+        // No provider, or a provider that refuses the key spec or the private key at init: the
+        // runtime refuses X25519 (for example FIPS mode). Inputs here are always well-formed.
+        throw new JcaRefusal("X25519 key agreement");
       }
-      ka.init(priv);
-      KEY_AGREEMENTS.increment();
       try {
         ka.doPhase(pub, true);
-      } catch (InvalidKeyException smallOrder) {
-        // The only refusal doPhase makes for a well-typed X25519 key: a small-order point.
-        return null;
+      } catch (InvalidKeyException rejected) {
+        // The JDK refuses a small-order point here, which IS the all-zero failure of 5.2. Trust the
+        // refusal only when the point really is of small order; any other rejection (a provider
+        // mismatch, a restricted provider) is the runtime's, not the value's.
+        if (isSmallOrder(uLittleEndian)) return null;
+        throw new JcaRefusal("X25519 key agreement");
       }
       byte[] shared = ka.generateSecret();
       if (allZero(shared)) {
@@ -567,9 +615,8 @@ final class Qf1Reader {
         return null;
       }
       return shared;
-    } catch (GeneralSecurityException e) {
-      throw new IllegalStateException(
-          "qf1: X25519 failed unexpectedly (" + e.getClass().getSimpleName() + ")");
+    } catch (ProviderException e) {
+      throw new JcaRefusal("X25519 key agreement");
     }
   }
 
@@ -583,21 +630,51 @@ final class Qf1Reader {
       Cipher gcm;
       try {
         gcm = Cipher.getInstance("AES/GCM/NoPadding");
-      } catch (NoSuchAlgorithmException | javax.crypto.NoSuchPaddingException e) {
-        throw new AlgorithmUnavailable("AES/GCM/NoPadding");
+        gcm.init(
+            Cipher.DECRYPT_MODE,
+            new SecretKeySpec(okm, 0, AES_KEY_LENGTH, "AES"),
+            new GCMParameterSpec(TAG_BITS, okm, AES_KEY_LENGTH, OKM_LENGTH - AES_KEY_LENGTH));
+      } catch (NoSuchAlgorithmException | NoSuchPaddingException | InvalidKeyException e) {
+        // A 32-byte AES key is always valid: a refusal is the runtime's (no or restricted
+        // provider).
+        throw new JcaRefusal("AES/GCM/NoPadding");
       }
-      gcm.init(
-          Cipher.DECRYPT_MODE,
-          new SecretKeySpec(okm, 0, AES_KEY_LENGTH, "AES"),
-          new GCMParameterSpec(TAG_BITS, okm, AES_KEY_LENGTH, OKM_LENGTH - AES_KEY_LENGTH));
       gcm.updateAAD(aad);
       return gcm.doFinal(sealed);
     } catch (AEADBadTagException e) {
       throw e;
+    } catch (ProviderException e) {
+      throw new JcaRefusal("AES/GCM/NoPadding");
     } catch (GeneralSecurityException | IllegalArgumentException e) {
       throw new IllegalStateException(
           "qf1: AES-GCM failed unexpectedly (" + e.getClass().getSimpleName() + ")");
     }
+  }
+
+  private static final BigInteger P =
+      BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19));
+
+  /** The five small-order u-coordinates mod p (spec 6.1): 0, 1, p-1 and the two order-8 points. */
+  private static final List<BigInteger> SMALL_ORDER_U =
+      List.of(
+          BigInteger.ZERO,
+          BigInteger.ONE,
+          P.subtract(BigInteger.ONE),
+          new BigInteger(
+              "325606250916557431795983626356110631294008115727848805560023387167927233504"),
+          new BigInteger(
+              "39382357235489614581723060781553021112529911719440698176882885853963445705823"));
+
+  /**
+   * Whether the 32 little-endian bytes of {@code u} (top bit cleared) name a small-order point, by
+   * membership after reduction mod p (spec 6.1's equivalent test). Lets the reader tell a genuine
+   * small-order refusal at {@code doPhase} from any other provider refusal.
+   */
+  static boolean isSmallOrder(byte[] uLittleEndian) {
+    byte[] be = new byte[KEY_LENGTH];
+    for (int i = 0; i < KEY_LENGTH; i++) be[i] = uLittleEndian[KEY_LENGTH - 1 - i];
+    be[0] &= 0x7f;
+    return SMALL_ORDER_U.contains(new BigInteger(1, be).mod(P));
   }
 
   /** HKDF-SHA256 Extract (RFC 5869), written out over HMAC-SHA256 as spec 5.3 requires. */
@@ -639,18 +716,13 @@ final class Qf1Reader {
 
   private static byte[] hmacSha256(byte[] key, byte[]... parts) {
     try {
-      Mac mac;
-      try {
-        mac = Mac.getInstance("HmacSHA256");
-      } catch (NoSuchAlgorithmException e) {
-        throw new AlgorithmUnavailable("HmacSHA256");
-      }
+      Mac mac = Mac.getInstance("HmacSHA256");
       mac.init(new SecretKeySpec(key, "HmacSHA256"));
       for (byte[] p : parts) mac.update(p);
       return mac.doFinal();
-    } catch (GeneralSecurityException e) {
-      throw new IllegalStateException(
-          "qf1: HmacSHA256 is unavailable (" + e.getClass().getSimpleName() + ")");
+    } catch (GeneralSecurityException | ProviderException e) {
+      // HMAC keys of any non-empty length are valid: a refusal is the runtime's.
+      throw new JcaRefusal("HmacSHA256");
     }
   }
 

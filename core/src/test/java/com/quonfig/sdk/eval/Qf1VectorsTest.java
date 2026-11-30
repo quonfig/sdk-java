@@ -420,25 +420,28 @@ class Qf1VectorsTest {
     String value = vectors.get("positiveEnv").get(ks).asText();
     Map<String, String> env = new java.util.HashMap<>();
     env.put(ks, value);
-    Qf1Reader reader = new Qf1Reader(name -> Optional.ofNullable(env.get(name)));
+    java.util.concurrent.atomic.AtomicLong agreements =
+        new java.util.concurrent.atomic.AtomicLong();
+    Qf1Reader reader =
+        new Qf1Reader(name -> Optional.ofNullable(env.get(name)), countingJca(agreements));
     String ct = p.get("ciphertext").asText();
     int held = Qf1Reader.parseKeyset(ks, value).keys.size();
     assertEquals(2, held);
 
-    long before = Qf1Reader.KEY_AGREEMENTS.sum();
+    long before = agreements.get();
     assertEquals(p.get("plaintext").asText(), reader.decrypt(ct));
-    assertEquals(held + 1, Qf1Reader.KEY_AGREEMENTS.sum() - before, "first read: parse + ECDH");
+    assertEquals(held + 1, agreements.get() - before, "first read: parse + ECDH");
 
-    before = Qf1Reader.KEY_AGREEMENTS.sum();
+    before = agreements.get();
     assertEquals(p.get("plaintext").asText(), reader.decrypt(ct));
-    assertEquals(1, Qf1Reader.KEY_AGREEMENTS.sum() - before, "cached: only the ECDH");
+    assertEquals(1, agreements.get() - before, "cached: only the ECDH");
 
     env.put(ks, "");
-    before = Qf1Reader.KEY_AGREEMENTS.sum();
+    before = agreements.get();
     assertEquals(
         Qf1Reader.ErrorClass.KEYSET_MISSING,
         assertThrows(Qf1Reader.Qf1Exception.class, () -> reader.decrypt(ct)).errorClass());
-    assertEquals(0, Qf1Reader.KEY_AGREEMENTS.sum() - before);
+    assertEquals(0, agreements.get() - before);
 
     env.remove(ks);
     assertEquals(
@@ -453,9 +456,25 @@ class Qf1VectorsTest {
         assertThrows(Qf1Reader.Qf1Exception.class, () -> reader.decrypt(ct)).errorClass());
 
     env.put(ks, value);
-    before = Qf1Reader.KEY_AGREEMENTS.sum();
+    before = agreements.get();
     assertEquals(p.get("plaintext").asText(), reader.decrypt(ct));
-    assertEquals(held + 1, Qf1Reader.KEY_AGREEMENTS.sum() - before, "restored: re-parsed");
+    assertEquals(held + 1, agreements.get() - before, "restored: re-parsed");
+  }
+
+  static Qf1Reader.Jca countingJca(java.util.concurrent.atomic.AtomicLong agreements) {
+    return new Qf1Reader.Jca() {
+      @Override
+      public javax.crypto.KeyAgreement x25519Agreement()
+          throws java.security.GeneralSecurityException {
+        agreements.incrementAndGet();
+        return Qf1Reader.DEFAULT_JCA.x25519Agreement();
+      }
+
+      @Override
+      public java.security.KeyFactory xdhFactory() throws java.security.GeneralSecurityException {
+        return Qf1Reader.DEFAULT_JCA.xdhFactory();
+      }
+    };
   }
 
   @Test
@@ -477,10 +496,11 @@ class Qf1VectorsTest {
     // A small-order point at doPhase -> null (invalid_ephemeral_key); covered by the vectors.
     byte[] zero = new byte[32];
     assertNull(Qf1Reader.x25519(Qf1Reader.privateKey(new byte[32]), zero));
-    // An InvalidKeyException from init (wrong key type) is a bug, not the all-zero class.
+    // An InvalidKeyException from init is the runtime refusing the key (D1), never the all-zero
+    // class.
     java.security.PrivateKey ec =
         java.security.KeyPairGenerator.getInstance("EC").generateKeyPair().getPrivate();
-    assertThrows(IllegalStateException.class, () -> Qf1Reader.x25519(ec, zero));
+    assertThrows(Qf1Reader.JcaRefusal.class, () -> Qf1Reader.x25519(ec, zero));
     // A bad tag -> AEADBadTagException (decrypt_failed).
     byte[] okm = new byte[44];
     assertThrows(
@@ -502,7 +522,9 @@ class Qf1VectorsTest {
     byte[] plain = java.util.Arrays.copyOf(sb, sb.length + 2);
     plain[sb.length] = (byte) 0xff;
     plain[sb.length + 1] = (byte) 0xfe;
-    String ct = Qf1TestSeal.seal("QUONFIG_KEYSET_HYGIENE", key, plain);
+    byte[] ephRaw = new byte[32];
+    new java.security.SecureRandom().nextBytes(ephRaw);
+    String ct = Qf1TestSeal.sealWithEphemeral("QUONFIG_KEYSET_HYGIENE", key, ephRaw, plain);
     Qf1Reader reader =
         new Qf1Reader(
             n ->
@@ -511,6 +533,7 @@ class Qf1VectorsTest {
                     : Optional.empty());
     Qf1Reader.Qf1Exception e = assertThrows(Qf1Reader.Qf1Exception.class, () -> reader.decrypt(ct));
     assertEquals(Qf1Reader.ErrorClass.DECRYPT_FAILED, e.errorClass());
+    assertSecretsAbsent(e, intermediates(key, ephRaw), List.of("SENTINEL", sentinel));
     java.io.StringWriter trace = new java.io.StringWriter();
     e.printStackTrace(new java.io.PrintWriter(trace));
     for (String text : List.of(e.getMessage(), e.toString(), trace.toString())) {
@@ -670,6 +693,11 @@ class Qf1VectorsTest {
     Qf1Reader.Qf1Exception e =
         assertThrows(Qf1Reader.Qf1Exception.class, () -> reader.decrypt(tampered));
     assertEquals(Qf1Reader.ErrorClass.DECRYPT_FAILED, e.errorClass());
+    assertSecretsAbsent(e, intermediates(key, ephRaw), List.of("known-plaintext"));
+  }
+
+  /** S, PRK, OKM, the AES key, the nonce and the recipient's raw private key. */
+  static List<byte[]> intermediates(Qf1TestSeal.Key key, byte[] ephRaw) throws Exception {
     byte[] base = new byte[32];
     base[0] = 9;
     PrivateKey eph = Qf1Reader.privateKey(ephRaw);
@@ -678,16 +706,13 @@ class Qf1VectorsTest {
     byte[] salt = concat(eBytes, key.publicKey);
     byte[] prk = Qf1Reader.hkdfExtract(salt, s);
     byte[] okm = Qf1Reader.deriveOkm(s, eBytes, key.publicKey);
-    assertSecretsAbsent(
-        e,
-        List.of(
-            s,
-            prk,
-            okm,
-            java.util.Arrays.copyOfRange(okm, 0, 32),
-            java.util.Arrays.copyOfRange(okm, 32, 44),
-            Qf1Reader.parsePrivateKeyEntry(key.privateEntry)),
-        List.of("known-plaintext"));
+    return List.of(
+        s,
+        prk,
+        okm,
+        java.util.Arrays.copyOfRange(okm, 0, 32),
+        java.util.Arrays.copyOfRange(okm, 32, 44),
+        Qf1Reader.parsePrivateKeyEntry(key.privateEntry));
   }
 
   /** No hex or base64 (std/url, padded or not) of any secret byte string, nor any plain string. */
@@ -701,12 +726,29 @@ class Qf1VectorsTest {
     for (String text : texts) {
       String lower = text.toLowerCase(java.util.Locale.ROOT);
       for (byte[] b : secrets) {
-        String hx = HEX.formatHex(b);
-        String b64 = java.util.Base64.getEncoder().encodeToString(b);
-        String b64u = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
-        assertFalse(lower.contains(hx.substring(0, 16)), text);
-        assertFalse(text.contains(b64.substring(0, 12)), text);
-        assertFalse(text.contains(b64u.substring(0, 12)), text);
+        // Every 6-byte window, overlapping (step 2), from the start, middle and end: in hex,
+        // upper hex, base64, base64url and Arrays.toString. A leak of any mid-buffer slice of 6+
+        // bytes is caught, whatever its alignment.
+        for (int off = 0; off + 6 <= b.length; off += 2) {
+          byte[] w = java.util.Arrays.copyOfRange(b, off, off + 6);
+          String hx = HEX.formatHex(w);
+          assertFalse(lower.contains(hx), "hex slice @" + off + " in: " + text);
+          String b64 = java.util.Base64.getEncoder().encodeToString(w);
+          String b64u = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(w);
+          assertFalse(text.contains(b64), "base64 slice @" + off + " in: " + text);
+          assertFalse(text.contains(b64u), "base64url slice @" + off + " in: " + text);
+          String arr = java.util.Arrays.toString(w);
+          assertFalse(text.contains(arr.substring(1, arr.length() - 1)), "array slice in: " + text);
+        }
+        // Base64 of the whole buffer at every character offset (alignment of the full encoding).
+        for (String enc :
+            List.of(
+                java.util.Base64.getEncoder().encodeToString(b),
+                java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b))) {
+          for (int off = 0; off + 8 <= enc.length(); off += 4) {
+            assertFalse(text.contains(enc.substring(off, off + 8)), "encoding slice in: " + text);
+          }
+        }
       }
       for (String pl : plains) assertFalse(text.contains(pl), text);
     }
@@ -717,23 +759,34 @@ class Qf1VectorsTest {
   @Test
   void missingX25519ProviderFailsPerValueAndDoesNotBlameTheKeyEntry() throws Exception {
     JsonNode p = list("positive").get(0);
-    Qf1Reader reader = new Qf1Reader(envOf(vectors.get("positiveEnv")));
-    String saved = Qf1Reader.keyAgreementAlgorithm;
-    try {
-      Qf1Reader.keyAgreementAlgorithm = "X25519-NOT-PROVIDED";
-      Qf1Reader.Qf1Exception e =
-          assertThrows(
-              Qf1Reader.Qf1Exception.class, () -> reader.decrypt(p.get("ciphertext").asText()));
-      assertEquals(Qf1Reader.ErrorClass.DECRYPT_FAILED, e.errorClass());
-      assertTrue(e.getMessage().contains("does not provide X25519-NOT-PROVIDED"), e.getMessage());
-      assertTrue(e.getMessage().contains("FIPS"), e.getMessage());
-      assertFalse(e.getMessage().contains("not a qf1 private key"), e.getMessage());
-      assertFalse(e.getMessage().contains("keyset_invalid"), e.getMessage());
-    } finally {
-      Qf1Reader.keyAgreementAlgorithm = saved;
-    }
-    // Not cached: the same reader decrypts once the provider is back.
-    assertEquals(p.get("plaintext").asText(), reader.decrypt(p.get("ciphertext").asText()));
+    Qf1Reader reader =
+        new Qf1Reader(
+            envOf(vectors.get("positiveEnv")),
+            new Qf1Reader.Jca() {
+              @Override
+              public javax.crypto.KeyAgreement x25519Agreement()
+                  throws java.security.GeneralSecurityException {
+                throw new java.security.NoSuchAlgorithmException("X25519 not provided");
+              }
+
+              @Override
+              public java.security.KeyFactory xdhFactory()
+                  throws java.security.GeneralSecurityException {
+                return Qf1Reader.DEFAULT_JCA.xdhFactory();
+              }
+            });
+    Qf1Reader.Qf1Exception e =
+        assertThrows(
+            Qf1Reader.Qf1Exception.class, () -> reader.decrypt(p.get("ciphertext").asText()));
+    assertEquals(Qf1Reader.ErrorClass.DECRYPT_FAILED, e.errorClass());
+    assertTrue(e.getMessage().contains("FIPS"), e.getMessage());
+    assertFalse(e.getMessage().contains("not provided"), e.getMessage());
+    assertFalse(e.getMessage().contains("not a qf1 private key"), e.getMessage());
+    assertFalse(e.getMessage().contains("keyset_invalid"), e.getMessage());
+    // The default runtime still reads it.
+    assertEquals(
+        p.get("plaintext").asText(),
+        new Qf1Reader(envOf(vectors.get("positiveEnv"))).decrypt(p.get("ciphertext").asText()));
   }
 
   @Test

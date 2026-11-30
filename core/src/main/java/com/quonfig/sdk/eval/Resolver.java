@@ -52,6 +52,12 @@ public final class Resolver {
     this.qf1 = new Qf1Reader(this.envLookup);
   }
 
+  /** Tests only: a resolver over the given qf1 reader. */
+  Resolver(Qf1Reader qf1, EnvLookup envLookup) {
+    this.envLookup = envLookup != null ? envLookup : DEFAULT_ENV_LOOKUP;
+    this.qf1 = qf1;
+  }
+
   /**
    * Returns the redacted form of a value for telemetry, or {@link Optional#empty()} if the value is
    * plain (non-confidential and not requiring decryption).
@@ -111,14 +117,31 @@ public final class Resolver {
   private Value resolveSecret(Value val) {
     Object payload = val.value();
     if (!(payload instanceof String)) {
+      // DatadirLoader marks a secret value of the wrong shape (valueType, weighted, provided) with
+      // a fixed reason under "qf1.invalidSecret"; anything else non-string gets the generic text.
+      Object reason =
+          payload instanceof java.util.Map
+              ? ((java.util.Map<?, ?>) payload).get("qf1.invalidSecret")
+              : null;
       throw new ResolverException(
           ResolverException.Kind.UNABLE_TO_DECRYPT,
-          "qf1 malformed: a secret value must be a qf1 string");
+          "qf1 malformed: "
+              + (reason instanceof String ? reason : "a secret value must be a qf1 string"));
     }
     try {
       return new Value(ValueType.STRING, qf1.decrypt((String) payload), true, null);
     } catch (Qf1Reader.Qf1Exception e) {
       throw new ResolverException(ResolverException.Kind.UNABLE_TO_DECRYPT, e.getMessage());
+    } catch (RuntimeException e) {
+      // No reader failure may crash a getter: an unexpected error (an SDK bug, a JCA provider
+      // misbehaving) is this value's unable-to-decrypt outcome. Fixed text: the exception's own
+      // message could carry anything, so only its class name is reported.
+      throw new ResolverException(
+          ResolverException.Kind.UNABLE_TO_DECRYPT,
+          "qf1 decrypt_failed: the secret could not be read because of an unexpected error in"
+              + " the SDK or the Java runtime ("
+              + e.getClass().getSimpleName()
+              + ")");
     }
   }
 
