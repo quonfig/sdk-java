@@ -20,18 +20,24 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Reads a workspace directory tree (configs/, feature-flags/, segments/, log-levels/) into a list
- * of {@link ConfigRow} objects suitable for an in-memory store.
+ * Reads a workspace directory tree (configs/, feature-flags/, segments/, log-levels/, secrets/)
+ * into a list of {@link ConfigRow} objects suitable for an in-memory store.
  *
  * <p>Mirrors {@code api-delivery/internal/config/loader.go}: {@code schemas/} is intentionally
  * excluded — those files are raw JSON Schema documents, not configs, and SDKs do not consume them
  * (qfg-uzsl). Walks each subdirectory, parses every {@code *.json} file, skips dotfiles. Feature
  * flags always materialize with {@code sendToClientSdk=true}.
+ *
+ * <p>{@code secrets/} loads LAST (qf1 spec 13.7): the store is a map by key and the last write
+ * wins, so a secret shadows a same-key document in {@code configs/}. A document from {@code
+ * secrets/} is a {@link ConfigType#SECRET} because of its directory, whatever its {@code type}
+ * field says.
  */
 public final class DatadirLoader {
 
+  private static final String SECRETS_DIR = "secrets";
   private static final List<String> SUBDIRS =
-      List.of("configs", "feature-flags", "segments", "log-levels");
+      List.of("configs", "feature-flags", "segments", "log-levels", SECRETS_DIR);
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private DatadirLoader() {}
@@ -40,6 +46,7 @@ public final class DatadirLoader {
     List<ConfigRow> out = new ArrayList<>();
     for (String subdir : SUBDIRS) {
       Path p = datadir.resolve(subdir);
+      ConfigType forced = SECRETS_DIR.equals(subdir) ? ConfigType.SECRET : null;
       if (!Files.isDirectory(p)) continue;
       try (Stream<Path> walk = Files.walk(p)) {
         walk.filter(Files::isRegularFile)
@@ -48,7 +55,7 @@ public final class DatadirLoader {
             .forEach(
                 f -> {
                   try {
-                    out.add(parseConfigFile(f));
+                    out.add(parseConfigFile(f, forced));
                   } catch (IOException e) {
                     throw new UncheckedIOException("parse " + f, e);
                   }
@@ -95,9 +102,9 @@ public final class DatadirLoader {
     return out;
   }
 
-  private static ConfigRow parseConfigFile(Path file) throws IOException {
+  private static ConfigRow parseConfigFile(Path file, ConfigType forcedType) throws IOException {
     JsonNode root = MAPPER.readTree(Files.readAllBytes(file));
-    return parseConfigNode(root);
+    return parseConfigNode(root, forcedType);
   }
 
   /**
@@ -106,10 +113,30 @@ public final class DatadirLoader {
    * from an HTTP/SSE envelope into the in-memory store.
    */
   public static ConfigRow parseConfigNode(JsonNode root) {
+    return parseConfigNode(root, null);
+  }
+
+  /** {@link #parseConfigNode(JsonNode)} with the type decided by the caller when non-null. */
+  private static ConfigRow parseConfigNode(JsonNode root, ConfigType forcedType) {
     String key = requiredText(root, "key", null);
     String id = root.hasNonNull("id") ? root.get("id").asText() : key;
-    ConfigType type = parseConfigType(requiredText(root, "type", key));
-    ValueType valueType = ValueDecoder.parseValueType(requiredText(root, "valueType", key));
+    // The directory decides a secret's type, so a document from secrets/ needs no type field.
+    ConfigType type =
+        forcedType != null ? forcedType : parseConfigType(requiredText(root, "type", key));
+    // A secret is always a string (qf1 spec 10.2). A missing or other valueType, and a rule value
+    // that is not a plain string (weighted, provided, ...), fail only that value as qf1 malformed
+    // when it is read; never the load.
+    String secretShapeError = null;
+    ValueType valueType;
+    if (type == ConfigType.SECRET) {
+      JsonNode declared = root.get("valueType");
+      if (declared == null || !declared.isTextual() || !"string".equals(declared.asText())) {
+        secretShapeError = "a secret's valueType must be \"string\"";
+      }
+      valueType = ValueType.STRING;
+    } else {
+      valueType = ValueDecoder.parseValueType(requiredText(root, "valueType", key));
+    }
     boolean sendToClientSdk =
         type == ConfigType.FEATURE_FLAG
             || (root.hasNonNull("sendToClientSdk") && root.get("sendToClientSdk").asBoolean());
@@ -133,7 +160,48 @@ public final class DatadirLoader {
     if (singleEnv.isObject() && singleEnv.hasNonNull("id")) {
       envs.add(parseEnvironment(singleEnv, valueType, key));
     }
+    if (type == ConfigType.SECRET) {
+      defaultRules = new RuleSet(checkSecretRules(defaultRules.rules(), secretShapeError));
+      List<Environment> checked = new ArrayList<>(envs.size());
+      for (Environment e : envs) {
+        checked.add(new Environment(e.id(), checkSecretRules(e.rules(), secretShapeError)));
+      }
+      envs = checked;
+    }
     return new ConfigRow(id, key, type, valueType, sendToClientSdk, defaultRules, envs);
+  }
+
+  /**
+   * Marker payload for a secret value of the wrong shape. The resolver fails any non-string secret
+   * payload as {@code qf1 malformed} and reads the reason from this key (Resolver.resolveSecret).
+   */
+  static final String SHAPE_ERROR_KEY = "qf1.shapeError";
+
+  private static List<Rule> checkSecretRules(List<Rule> rules, String shapeError) {
+    List<Rule> out = new ArrayList<>(rules.size());
+    for (Rule r : rules) {
+      Value v = r.value();
+      String error = shapeError;
+      if (error == null && v != null && v.type() != ValueType.STRING) {
+        error =
+            "a secret value must be a plain string, not "
+                + v.type().name().toLowerCase(java.util.Locale.ROOT);
+      }
+      if (error == null || v == null) {
+        out.add(r);
+        continue;
+      }
+      // Keep decryptWith, so a leftover old value still fails with the decryptWith error (R1).
+      out.add(
+          new Rule(
+              r.criteria(),
+              new Value(
+                  ValueType.STRING,
+                  java.util.Map.of(SHAPE_ERROR_KEY, error),
+                  true,
+                  v.decryptWith())));
+    }
+    return out;
   }
 
   /**
@@ -208,6 +276,8 @@ public final class DatadirLoader {
         return ConfigType.LOG_LEVEL;
       case "schema":
         return ConfigType.SCHEMA;
+      case "secret":
+        return ConfigType.SECRET;
       case "config":
       default:
         return ConfigType.CONFIG;
