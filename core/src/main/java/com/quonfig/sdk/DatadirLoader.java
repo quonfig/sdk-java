@@ -175,7 +175,7 @@ public final class DatadirLoader {
    * Marker payload for a secret value of the wrong shape. The resolver fails any non-string secret
    * payload as {@code qf1 malformed} and reads the reason from this key (Resolver.resolveSecret).
    */
-  static final String INVALID_SECRET_MARKER = "qf1.invalidSecret";
+  static final String SHAPE_ERROR_KEY = "qf1.shapeError";
 
   private static List<Rule> checkSecretRules(List<Rule> rules, String shapeError) {
     List<Rule> out = new ArrayList<>(rules.size());
@@ -197,7 +197,7 @@ public final class DatadirLoader {
               r.criteria(),
               new Value(
                   ValueType.STRING,
-                  java.util.Map.of(INVALID_SECRET_MARKER, error),
+                  java.util.Map.of(SHAPE_ERROR_KEY, error),
                   true,
                   v.decryptWith())));
     }
