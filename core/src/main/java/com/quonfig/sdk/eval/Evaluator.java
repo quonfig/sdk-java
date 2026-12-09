@@ -131,7 +131,25 @@ public final class Evaluator {
 
   private boolean evaluateOne(
       ConfigRow config, Criterion criterion, ContextSet contexts, List<String> segPath) {
-    ContextSet.Lookup lookup = contexts.getContextValue(criterion.propertyName());
+    Object contextValue;
+    boolean exists;
+    if (criterion.propertyName() == null) {
+      contextValue = null;
+      exists = false;
+    } else if (criterion.currentTime) {
+      contextValue = System.currentTimeMillis();
+      exists = true;
+    } else {
+      Object v = contexts.valueOrAbsent(criterion.contextName, criterion.contextKey);
+      exists = v != ContextSet.ABSENT;
+      contextValue = exists ? v : null;
+    }
+
+    // Only the segment operators read the resolver: build it (a capturing lambda) only for them.
+    String op = criterion.operator();
+    if (!Operators.IN_SEG.equals(op) && !Operators.NOT_IN_SEG.equals(op)) {
+      return Operators.evaluateCriterion(contextValue, exists, criterion, null);
+    }
 
     SegmentResolver segmentResolver =
         segKey -> {
@@ -153,6 +171,6 @@ public final class Evaluator {
           return SegmentResolver.Result.found(v);
         };
 
-    return Operators.evaluateCriterion(lookup.value(), lookup.exists(), criterion, segmentResolver);
+    return Operators.evaluateCriterion(contextValue, exists, criterion, segmentResolver);
   }
 }
