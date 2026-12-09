@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+Tests and tooling only; no library change (qfg-hcu43.5).
+
+- **Golden corpus replay** (`core/src/test/java/com/quonfig/sdk/corpus/GoldenCorpusReplayTest.java`):
+  replays integration-test-data `corpus/golden-v1` (20,000 cases, 160,000 reads) through the public
+  client with telemetry at default settings posting to a local sink, and pins the SHA-256 of
+  sdk-java's own canonical output stream, produced on unmodified 2.5.0. A change to any read's
+  output fails it. `GOLDEN_V1_DUMP=/path` writes the full stream for diffing. Differences from the
+  corpus's expected outputs (sdk-go's answers) are written to
+  `core/build/reports/golden-v1/sdk-java-vs-reference.txt` and never fail the test.
+- **Benchmark runner** for integration-test-data `bench/`: `./gradlew :core:bench` prints one JSON
+  line per scenario, case, telemetry setting and context mode (`-PbenchOut=FILE`,
+  `-PbenchJavaHome=DIR`). Run by hand; not part of `check` or CI.
+- CI pins integration-test-data `v2026.12.09` (adds `bench/` and `corpus/golden-v1/`; nothing
+  existing changed).
+
 ## 2.5.0 - 2026-11-30
 
 Secrets in the qf1 format (qfg-8seuf.12, qfg-8seuf; spec `project/plans/secrets-qf1-spec.md`).
