@@ -159,6 +159,15 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   private volatile String effectiveEnvironment;
 
   private volatile InMemoryConfigStore store;
+
+  /**
+   * For the log-level walk-up: per logger path, the config keys on its walk ({@code com.foo.Bar},
+   * {@code com.foo}, {@code com}, {@code ""}) that exist in {@link #store}. Tied to the store it
+   * was built from, so every install starts a new one. Holds keys only, never an evaluated level:
+   * rules can depend on context.
+   */
+  private volatile LoggerKeyCache loggerKeyCache;
+
   private volatile Evaluator evaluator;
   private volatile Resolver resolver;
   private volatile boolean closed;
@@ -459,6 +468,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     Evaluator e = new Evaluator(s, options.weightedValueResolver());
     Resolver r = new Resolver(s, e, options.envLookup());
     this.store = s;
+    this.loggerKeyCache = null;
     this.evaluator = e;
     this.resolver = r;
     this.lastRefreshAt = Instant.now();
@@ -1890,8 +1900,8 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     Objects.requireNonNull(loggerPath, "loggerPath");
     Objects.requireNonNull(level, "level");
 
-    Optional<String> resolved = resolveLogLevelString(loggerPath, ctx);
-    return resolved.map(s -> compareLevel(s, level)).orElse(true);
+    String resolved = resolveLogLevelString(loggerPath, ctx);
+    return resolved == null || compareLevel(resolved, level);
   }
 
   /**
@@ -1909,13 +1919,15 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     if (!initialized) {
       return Optional.empty();
     }
-    return resolveLogLevelString(loggerPath, ctx).flatMap(LogLevel::fromString);
+    return LogLevel.fromString(resolveLogLevelString(loggerPath, ctx));
   }
 
-  private Optional<String> resolveLogLevelString(String loggerPath, ContextSet ctx) {
-    ContextSet loggerCtx =
-        new ContextSet()
-            .withNamedContext(QUONFIG_SDK_LOGGING_CONTEXT_NAME, Map.of("key", loggerPath));
+  /** The resolved level string for {@code loggerPath}, or null for "no opinion". */
+  private String resolveLogLevelString(String loggerPath, ContextSet ctx) {
+    Map<String, Object> loggerValues = new LinkedHashMap<>(2);
+    loggerValues.put("key", loggerPath);
+    ContextSet loggerCtx = new ContextSet();
+    loggerCtx.data().put(QUONFIG_SDK_LOGGING_CONTEXT_NAME, loggerValues);
     ContextSet merged = merge(ctx, loggerCtx);
 
     String configuredKey = options.loggerKey();
@@ -1923,17 +1935,22 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       return lookupLogLevel(configuredKey, merged);
     }
 
-    String key = loggerPath;
-    while (true) {
-      Optional<String> resolved = lookupLogLevel(key, merged);
-      if (resolved.isPresent()) return resolved;
-      if (key.isEmpty()) return Optional.empty();
-      int dot = key.lastIndexOf('.');
-      key = dot < 0 ? "" : key.substring(0, dot);
+    InMemoryConfigStore s = store;
+    if (closed || !initialized || s == null) {
+      // Every lookup reports ERROR here, so the walk finds nothing (and logs nothing).
+      return null;
     }
+    // Only keys that exist can resolve: a missing key is ERROR / FLAG_NOT_FOUND with no telemetry
+    // and no WARN, so skipping it changes nothing but the cost.
+    for (String key : loggerKeyCache(s).existingKeys(loggerPath)) {
+      String resolved = lookupLogLevel(key, merged);
+      if (resolved != null) return resolved;
+    }
+    return null;
   }
 
-  private Optional<String> lookupLogLevel(String key, ContextSet merged) {
+  /** The value of {@code key} read as getStringDetails would, or null on ERROR or no value. */
+  private String lookupLogLevel(String key, ContextSet merged) {
     // getStringDetails' evaluation (same WARN text), value and reason only.
     EvaluationDetails<String> d =
         evaluateTyped(
@@ -1945,10 +1962,68 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
             false,
             CALLER_DEFAULT_OUTCOME,
             false);
-    if (d.reason() == Reason.ERROR || d.value() == null) {
-      return Optional.empty();
+    if (d.reason() == Reason.ERROR) return null;
+    return d.value();
+  }
+
+  /** Test seam: logger paths held by the current log-level key cache. */
+  int loggerKeyCacheSizeForTest() {
+    LoggerKeyCache c = loggerKeyCache;
+    return c == null ? 0 : c.sizeForTest();
+  }
+
+  private LoggerKeyCache loggerKeyCache(InMemoryConfigStore s) {
+    LoggerKeyCache c = loggerKeyCache;
+    if (c == null || c.store != s) {
+      c = new LoggerKeyCache(s);
+      loggerKeyCache = c;
     }
-    return Optional.of(d.value());
+    return c;
+  }
+
+  /** See {@link #loggerKeyCache}. */
+  static final class LoggerKeyCache {
+    /** Bound on cached logger paths; past it, walks are computed per call and not stored. */
+    static final int MAX_PATHS = 10_000;
+
+    private static final String[] NONE = new String[0];
+
+    final InMemoryConfigStore store;
+    private final ConcurrentHashMap<String, String[]> byPath = new ConcurrentHashMap<>();
+
+    LoggerKeyCache(InMemoryConfigStore store) {
+      this.store = store;
+    }
+
+    String[] existingKeys(String loggerPath) {
+      String[] keys = byPath.get(loggerPath);
+      if (keys != null) return keys;
+      keys = walk(loggerPath);
+      if (byPath.size() < MAX_PATHS) byPath.putIfAbsent(loggerPath, keys);
+      return keys;
+    }
+
+    /**
+     * {@code com.foo.Bar} -> {@code com.foo} -> {@code com} -> {@code ""}, keeping keys that exist.
+     */
+    private String[] walk(String loggerPath) {
+      List<String> found = null;
+      String key = loggerPath;
+      while (true) {
+        if (store.getConfig(key) != null) {
+          if (found == null) found = new ArrayList<>(2);
+          found.add(key);
+        }
+        if (key.isEmpty()) break;
+        int dot = key.lastIndexOf('.');
+        key = dot < 0 ? "" : key.substring(0, dot);
+      }
+      return found == null ? NONE : found.toArray(NONE);
+    }
+
+    int sizeForTest() {
+      return byPath.size();
+    }
   }
 
   private static boolean compareLevel(String resolvedLevel, Level desired) {

@@ -27,9 +27,20 @@ public enum LogLevel {
   public static Optional<LogLevel> fromString(String s) {
     if (s == null) return Optional.empty();
     try {
-      return Optional.of(LogLevel.valueOf(s.toUpperCase(Locale.ROOT)));
+      return PRESENT[LogLevel.valueOf(s.toUpperCase(Locale.ROOT)).ordinal()];
     } catch (IllegalArgumentException e) {
       return Optional.empty();
     }
+  }
+
+  /** {@code Optional.of(level)} for each level, by ordinal: one per level, not one per call. */
+  private static final Optional<LogLevel>[] PRESENT = present();
+
+  @SuppressWarnings("unchecked")
+  private static Optional<LogLevel>[] present() {
+    LogLevel[] all = values();
+    Optional<LogLevel>[] out = new Optional[all.length];
+    for (LogLevel l : all) out[l.ordinal()] = Optional.of(l);
+    return out;
   }
 }
