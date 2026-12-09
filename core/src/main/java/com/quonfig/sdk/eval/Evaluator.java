@@ -89,7 +89,7 @@ public final class Evaluator {
         // a weighted bucket was resolved (see Quonfig#typedDetails, weightedValueIndex >= 0).
         // qfg-q7yz.
         EvaluationMatch.Reason reason =
-            (i == 0 && !hasTargetingRules(config))
+            (i == 0 && !config.hasTargetingRules())
                 ? EvaluationMatch.Reason.STATIC
                 : EvaluationMatch.Reason.TARGETING_MATCH;
         return EvaluationMatch.matched(v, i, weightedIndex, reason, missingHashProperty);
@@ -104,7 +104,7 @@ public final class Evaluator {
    * hasTargetingRules}: a config that only matches via empty/ALWAYS_TRUE criteria is "static", so
    * its match reports STATIC rather than TARGETING_MATCH.
    */
-  private static boolean hasTargetingRules(ConfigRow config) {
+  static boolean hasTargetingRules(ConfigRow config) {
     if (anyNonTrivial(config.defaultRules().rules())) return true;
     for (Environment env : config.environments()) {
       if (anyNonTrivial(env.rules())) return true;

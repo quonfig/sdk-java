@@ -19,6 +19,9 @@ public final class ConfigRow {
   private final RuleSet defaultRules;
   private final List<Environment> environments;
 
+  /** Computed once here instead of on every rule-0 match (qfg-hcu43.5). */
+  private final boolean hasTargetingRules;
+
   public ConfigRow(
       String id,
       String key,
@@ -34,6 +37,12 @@ public final class ConfigRow {
     this.sendToClientSdk = sendToClientSdk;
     this.defaultRules = Objects.requireNonNull(defaultRules, "defaultRules");
     this.environments = List.copyOf(Objects.requireNonNull(environments, "environments"));
+    this.hasTargetingRules = Evaluator.hasTargetingRules(this);
+  }
+
+  /** See {@link Evaluator#hasTargetingRules}. */
+  boolean hasTargetingRules() {
+    return hasTargetingRules;
   }
 
   public String id() {

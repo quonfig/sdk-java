@@ -24,18 +24,12 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class Murmur3WeightedValueResolver implements WeightedValueResolver {
 
   @Override
-  @SuppressWarnings("unchecked")
   public Resolved resolve(String configKey, Value weightedValuesValue, ContextSet contexts) {
-    Object payload = weightedValuesValue == null ? null : weightedValuesValue.value();
-    if (!(payload instanceof Map)) return null;
-    Map<?, ?> wvData = (Map<?, ?>) payload;
-    Object weighted = wvData.get("weightedValues");
-    if (!(weighted instanceof List) || ((List<?>) weighted).isEmpty()) return null;
+    if (weightedValuesValue == null) return null;
+    Plan plan = plan(weightedValuesValue);
+    if (plan == Plan.NONE) return null;
 
-    String hashByProperty =
-        wvData.get("hashByPropertyName") instanceof String
-            ? (String) wvData.get("hashByPropertyName")
-            : null;
+    String hashByProperty = plan.hashByProperty;
     String missingHashProperty = null;
     double fraction;
     if (hashByProperty != null && !hashByProperty.isEmpty()) {
@@ -49,33 +43,99 @@ public final class Murmur3WeightedValueResolver implements WeightedValueResolver
       fraction = ThreadLocalRandom.current().nextDouble();
     }
 
-    long total = 0;
-    List<Map<String, Object>> entries = new ArrayList<>();
-    for (Object e : (List<?>) weighted) {
-      if (!(e instanceof Map)) continue;
-      Map<String, Object> entry = (Map<String, Object>) e;
-      Object w = entry.get("weight");
-      long weight = w instanceof Number ? ((Number) w).longValue() : 0;
-      total += weight;
-      entries.add(entry);
-    }
-    if (total <= 0) return null;
-    double threshold = fraction * (double) total;
+    if (plan.total <= 0) return null;
+    double threshold = fraction * (double) plan.total;
 
     long running = 0;
-    for (int i = 0; i < entries.size(); i++) {
-      Map<String, Object> entry = entries.get(i);
-      Object w = entry.get("weight");
-      long weight = w instanceof Number ? ((Number) w).longValue() : 0;
-      running += weight;
+    for (int i = 0; i < plan.weights.length; i++) {
+      running += plan.weights[i];
       if ((double) running >= threshold) {
-        Value subValue = parseSubValue(entry.get("value"));
+        Value subValue = plan.variant(i);
         if (subValue == null) return null;
         return new Resolved(subValue, i, missingHashProperty);
       }
     }
-    Value first = parseSubValue(entries.get(0).get("value"));
+    Value first = plan.variant(0);
     return first == null ? null : new Resolved(first, 0, missingHashProperty);
+  }
+
+  /** The weighted-values plan of {@code v}, parsed on first use and kept on the value. */
+  private static Plan plan(Value v) {
+    Object d = v.derived;
+    if (d instanceof Plan) return (Plan) d;
+    Plan p = Plan.of(v.value());
+    v.derived = p;
+    return p;
+  }
+
+  /**
+   * A weighted_values payload, parsed once: the map entries of {@code weightedValues} in order,
+   * their weights and total, and each entry's variant, decoded on first selection. {@link #NONE} is
+   * a payload that resolves to nothing (not a map, or no weightedValues list).
+   */
+  private static final class Plan {
+    static final Plan NONE = new Plan(null, new Object[0], new long[0], 0);
+
+    /** A variant whose decode returned null. */
+    private static final Object NULL_VARIANT = new Object();
+
+    final String hashByProperty;
+    private final Object[] rawVariants;
+    final long[] weights;
+    final long total;
+
+    /**
+     * Decoded variants, filled on first selection. A racy fill is harmless: decoding is
+     * deterministic, and a Value's fields are final, so any thread sees a complete one.
+     */
+    private final Object[] decoded;
+
+    private Plan(String hashByProperty, Object[] rawVariants, long[] weights, long total) {
+      this.hashByProperty = hashByProperty;
+      this.rawVariants = rawVariants;
+      this.weights = weights;
+      this.total = total;
+      this.decoded = new Object[rawVariants.length];
+    }
+
+    @SuppressWarnings("unchecked")
+    static Plan of(Object payload) {
+      if (!(payload instanceof Map)) return NONE;
+      Map<?, ?> wvData = (Map<?, ?>) payload;
+      Object weighted = wvData.get("weightedValues");
+      if (!(weighted instanceof List) || ((List<?>) weighted).isEmpty()) return NONE;
+
+      String hashByProperty =
+          wvData.get("hashByPropertyName") instanceof String
+              ? (String) wvData.get("hashByPropertyName")
+              : null;
+      List<Object> raws = new ArrayList<>();
+      List<Long> ws = new ArrayList<>();
+      long total = 0;
+      for (Object e : (List<?>) weighted) {
+        if (!(e instanceof Map)) continue;
+        Map<String, Object> entry = (Map<String, Object>) e;
+        Object w = entry.get("weight");
+        long weight = w instanceof Number ? ((Number) w).longValue() : 0;
+        total += weight;
+        raws.add(entry.get("value"));
+        ws.add(weight);
+      }
+      long[] weights = new long[ws.size()];
+      for (int i = 0; i < weights.length; i++) weights[i] = ws.get(i);
+      return new Plan(hashByProperty, raws.toArray(), weights, total);
+    }
+
+    /** Entry {@code i}'s variant, decoded once ({@code ValueDecoder.decode}, null if not a map). */
+    Value variant(int i) {
+      Object d = decoded[i];
+      if (d == null) {
+        Value v = parseSubValue(rawVariants[i]);
+        d = v == null ? NULL_VARIANT : v;
+        decoded[i] = d;
+      }
+      return d == NULL_VARIANT ? null : (Value) d;
+    }
   }
 
   /** Mirrors {@code float64(murmur3.Sum32(value)) / float64(math.MaxUint32)} from sdk-go. */
