@@ -2835,7 +2835,9 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "Quonfig client is not ready: no config has loaded yet",
           baseMetadata(null, key, null, Reason.ERROR, -1, -1));
     }
-    ContextSet effective = merge(options.globalContext(), ctx);
+    ContextSet global = options.globalContext();
+    // With no context at all, the empty set is built only once the key is found.
+    ContextSet effective = global == null && ctx == null ? null : merge(global, ctx);
 
     ConfigRow cfg = store.getConfig(key);
     if (cfg == null) {
@@ -2850,6 +2852,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "config \"" + key + "\" not found",
           baseMetadata(null, key, null, Reason.ERROR, -1, -1));
     }
+    if (effective == null) effective = new ContextSet();
 
     if (shapeCollector != null) shapeCollector.push(effective);
     if (exampleCollector != null) exampleCollector.push(effective);
