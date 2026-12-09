@@ -9,6 +9,7 @@ import java.time.ZoneId;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.IdentityHashMap;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /**
  * Collects sampled full-context examples (with values) for telemetry drill-down.
@@ -58,14 +60,33 @@ public final class ExampleContextCollector {
   /** Test hook: total {@code seen} entries examined by {@link #pruneCache()}. */
   long pruneScanned;
 
+  /**
+   * Test switch (qfg-hcu43.5): true builds the grouped key with {@link #groupedKey} (no TreeSet,
+   * and no allocation at all for a single id), false with the original {@link #groupedKeyTreeSet}.
+   * Both build the same string.
+   */
+  boolean fastKey = true;
+
+  /** Test hook: pushes the fast key path turned away as already recorded in the window. */
+  long fastKeySkipped;
+
+  private final LongSupplier clock;
+
   public ExampleContextCollector(ContextUploadMode mode) {
     this(mode, 10_000, DEFAULT_RATE_LIMIT_MS);
   }
 
   public ExampleContextCollector(ContextUploadMode mode, int maxDataSize, long rateLimitMs) {
+    this(mode, maxDataSize, rateLimitMs, System::currentTimeMillis);
+  }
+
+  /** Test seam: {@code clock} replaces {@link System#currentTimeMillis()}. */
+  ExampleContextCollector(
+      ContextUploadMode mode, int maxDataSize, long rateLimitMs, LongSupplier clock) {
     this.enabled = mode == ContextUploadMode.PERIODIC_EXAMPLE;
     this.maxDataSize = maxDataSize;
     this.rateLimitMs = rateLimitMs;
+    this.clock = clock;
   }
 
   public boolean isEnabled() {
@@ -76,12 +97,15 @@ public final class ExampleContextCollector {
     if (!enabled || contexts == null) return;
     if (data.size() >= maxDataSize) return;
 
-    String key = groupedKey(contexts);
+    String key = fastKey ? groupedKey(contexts) : groupedKeyTreeSet(contexts);
     if (key.isEmpty()) return;
 
-    long now = System.currentTimeMillis();
+    long now = clock.getAsLong();
     Long lastSeen = seen.get(key);
-    if (lastSeen != null && now - lastSeen < rateLimitMs) return;
+    if (lastSeen != null && now - lastSeen < rateLimitMs) {
+      if (fastKey) fastKeySkipped++;
+      return;
+    }
     if (lastSeen == null && seen.size() >= SEEN_CAP) {
       pruneCache();
       if (seen.size() >= SEEN_CAP) return; // drop newest: memory stays bounded
@@ -243,7 +267,51 @@ public final class ExampleContextCollector {
     }
   }
 
-  private String groupedKey(ContextSet contexts) {
+  /**
+   * The rate-limit key: the distinct non-empty {@code key} (else {@code trackingId}) of every named
+   * context, sorted, joined with {@code |}. Exactly {@link #groupedKeyTreeSet}'s string, built
+   * without a TreeSet: one id is returned as is, more are sorted in a small array.
+   */
+  static String groupedKey(ContextSet contexts) {
+    String first = null;
+    String[] parts = null;
+    int n = 0;
+    for (Map<String, Object> ctx : contexts.data().values()) {
+      Object id = ctx.get("key");
+      if (id == null) id = ctx.get("trackingId");
+      if (id == null) continue;
+      String s = id instanceof String ? (String) id : String.valueOf(id);
+      if (s.isEmpty()) continue;
+      if (n == 0) {
+        first = s;
+      } else {
+        if (parts == null) {
+          parts = new String[4];
+          parts[0] = first;
+        } else if (n == parts.length) {
+          parts = Arrays.copyOf(parts, n * 2);
+        }
+        parts[n] = s;
+      }
+      n++;
+    }
+    if (n == 0) return "";
+    if (n == 1) return first;
+    Arrays.sort(parts, 0, n); // String natural order, as TreeSet
+    StringBuilder sb = new StringBuilder();
+    String prev = null;
+    for (int i = 0; i < n; i++) {
+      String p = parts[i];
+      if (p.equals(prev)) continue; // TreeSet keeps one of equal ids
+      if (prev != null) sb.append('|');
+      sb.append(p);
+      prev = p;
+    }
+    return sb.toString();
+  }
+
+  /** The original grouped key; kept as the reference for {@link #groupedKey}'s tests. */
+  static String groupedKeyTreeSet(ContextSet contexts) {
     TreeSet<String> parts = new TreeSet<>();
     for (Map<String, Object> ctx : contexts.data().values()) {
       Object id = ctx.get("key");
@@ -261,7 +329,7 @@ public final class ExampleContextCollector {
    * scan.
    */
   private void pruneCache() {
-    long now = System.currentTimeMillis();
+    long now = clock.getAsLong();
     Iterator<Map.Entry<String, Long>> it = seen.entrySet().iterator();
     while (it.hasNext()) {
       Map.Entry<String, Long> e = it.next();

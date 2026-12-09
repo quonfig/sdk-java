@@ -37,7 +37,8 @@ public final class EvaluationSummaryCollector {
     if (!enabled) return;
     if (stat == null || stat.selectedValue() == null) return;
     if ("LOG_LEVEL".equalsIgnoreCase(stat.configType())) return;
-    if (data.size() >= maxDataSize && !data.containsKey(summaryKey(stat))) return;
+    SummaryKey sk = summaryKey(stat);
+    if (data.size() >= maxDataSize && !data.containsKey(sk)) return;
 
     if (startAt == null) startAt = System.currentTimeMillis();
 
@@ -45,7 +46,6 @@ public final class EvaluationSummaryCollector {
     String wrapper = redacted ? "string" : wrapperKeyForValue(stat.selectedValue());
     Object payload = redacted ? stat.reportableValue() : stat.selectedValue();
 
-    SummaryKey sk = summaryKey(stat);
     CounterKey ck =
         new CounterKey(
             stat.configId(), stat.ruleIndex(), wrapper, payload, stat.weightedValueIndex());
@@ -144,7 +144,9 @@ public final class EvaluationSummaryCollector {
 
     @Override
     public int hashCode() {
-      return Objects.hash(configKey, configType);
+      // Objects.hash(configKey, configType), without the varargs array.
+      int h = 31 + Objects.hashCode(configKey);
+      return 31 * h + Objects.hashCode(configType);
     }
   }
 
@@ -182,7 +184,13 @@ public final class EvaluationSummaryCollector {
 
     @Override
     public int hashCode() {
-      return Objects.hash(configId, ruleIndex, wrapper, selectedValue, weightedValueIndex);
+      // Objects.hash(configId, ruleIndex, wrapper, selectedValue, weightedValueIndex), without the
+      // varargs array and boxing.
+      int h = 31 + Objects.hashCode(configId);
+      h = 31 * h + Integer.hashCode(ruleIndex);
+      h = 31 * h + Objects.hashCode(wrapper);
+      h = 31 * h + Objects.hashCode(selectedValue);
+      return 31 * h + Integer.hashCode(weightedValueIndex);
     }
   }
 

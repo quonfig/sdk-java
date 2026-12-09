@@ -2970,7 +2970,8 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           metadataFor(cfg, Reason.ERROR, match.ruleIndex(), match.weightedValueIndex()));
     }
 
-    if (summaryCollector != null) {
+    // The collector drops LOG_LEVEL stats; skip building one.
+    if (summaryCollector != null && cfg.type() != ConfigType.LOG_LEVEL) {
       // A secret is redacted whatever its stored confidential flag says, hashed over the stored
       // ciphertext (qf1 spec 13.5), never the plaintext.
       Value stored = match.value();
