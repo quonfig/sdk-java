@@ -1841,7 +1841,14 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       // getBoolDetails, with the WARN saying featureIsOn returns false.
       d =
           evaluateTyped(
-              key, Boolean.FALSE, ctx, ValueType.BOOL, Boolean.class, false, FEATURE_IS_ON_OUTCOME);
+              key,
+              Boolean.FALSE,
+              ctx,
+              ValueType.BOOL,
+              Boolean.class,
+              false,
+              FEATURE_IS_ON_OUTCOME,
+              false);
     } catch (RuntimeException e) {
       warnReadFailure(
           key, "featureIsOn failed (" + e.getClass().getSimpleName() + ")", FEATURE_IS_ON_OUTCOME);
@@ -1927,7 +1934,17 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   }
 
   private Optional<String> lookupLogLevel(String key, ContextSet merged) {
-    EvaluationDetails<String> d = getStringDetails(key, null, merged);
+    // getStringDetails' evaluation (same WARN text), value and reason only.
+    EvaluationDetails<String> d =
+        evaluateTyped(
+            key,
+            null,
+            merged,
+            ValueType.STRING,
+            String.class,
+            false,
+            CALLER_DEFAULT_OUTCOME,
+            false);
     if (d.reason() == Reason.ERROR || d.value() == null) {
       return Optional.empty();
     }
@@ -2329,11 +2346,11 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   // ---- typed getters (with context) ----
 
   public String getString(String key, String def, ContextSet ctx) {
-    return getStringDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.STRING, String.class);
   }
 
   public Boolean getBool(String key, Boolean def, ContextSet ctx) {
-    return getBoolDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.BOOL, Boolean.class);
   }
 
   /**
@@ -2355,23 +2372,24 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   }
 
   public Long getLong(String key, Long def, ContextSet ctx) {
-    return getLongDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.INT, Long.class);
   }
 
   public Double getDouble(String key, Double def, ContextSet ctx) {
-    return getDoubleDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.DOUBLE, Double.class);
   }
 
+  @SuppressWarnings("unchecked")
   public List<String> getStringList(String key, List<String> def, ContextSet ctx) {
-    return getStringListDetails(key, def, ctx).value();
+    return (List<String>) typedValue(key, def, ctx, ValueType.STRING_LIST, List.class);
   }
 
   public Duration getDuration(String key, Duration def, ContextSet ctx) {
-    return getDurationDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.DURATION, Duration.class);
   }
 
   public Object getJson(String key, Object def, ContextSet ctx) {
-    return getJsonDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.JSON, Object.class);
   }
 
   // ---- detail variants ----
@@ -2504,7 +2522,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   public EvaluationDetails<Object> evaluateDetails(String key, ContextSet ctx) {
     EvaluationDetails<Object> d;
     try {
-      d = evaluateTyped(key, null, ctx, null, Object.class, false, DETAILS_ERROR_OUTCOME);
+      d = evaluateTyped(key, null, ctx, null, Object.class, false, DETAILS_ERROR_OUTCOME, true);
     } catch (RuntimeException e) {
       warnReadFailure(
           key, "evaluation failed (" + e.getClass().getSimpleName() + ")", DETAILS_ERROR_OUTCOME);
@@ -2634,12 +2652,38 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
   private <T> EvaluationDetails<T> typedDetails(
       String key, T def, ContextSet ctx, ValueType expectedType, Class<T> javaType) {
-    return evaluateTyped(key, def, ctx, expectedType, javaType, false, CALLER_DEFAULT_OUTCOME);
+    return evaluateTyped(
+        key, def, ctx, expectedType, javaType, false, CALLER_DEFAULT_OUTCOME, true);
+  }
+
+  /**
+   * The typed getters' read: the same evaluation (and telemetry, and WARNs) as {@link
+   * #typedDetails}, without building the variant, metadata or error message the caller would drop.
+   */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private <T> T typedValue(
+      String key, Object def, ContextSet ctx, ValueType expectedType, Class<?> javaType) {
+    return (T)
+        evaluateTyped(
+                key, def, ctx, expectedType, (Class) javaType, false, CALLER_DEFAULT_OUTCOME, false)
+            .value();
   }
 
   private <T> T typedOrThrow(
       String key, ContextSet ctx, ValueType expectedType, Class<T> javaType) {
-    return evaluateTyped(key, null, ctx, expectedType, javaType, true, null).value();
+    return evaluateTyped(key, null, ctx, expectedType, javaType, true, null, false).value();
+  }
+
+  /**
+   * Variant of a value-only result (see {@code full} on {@link #evaluateTyped}). Never handed to a
+   * caller: the typed getters return only the value, and featureIsOn and the log-level lookup read
+   * only value, reason and errorCode.
+   */
+  private static final String VALUE_ONLY_VARIANT = "default";
+
+  /** A value-only result: no variant, message or metadata (see {@code full} on evaluateTyped). */
+  private static <T> EvaluationDetails<T> valueOnly(T value, Reason reason, ErrorCode code) {
+    return new EvaluationDetails<>(value, reason, VALUE_ONLY_VARIANT, null, code, null, null);
   }
 
   /** The qf1 class from a reader message {@code "qf1 <class>: ..."}, else {@code null}. */
@@ -2675,7 +2719,9 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
    * {@link Reason#ERROR} details carrying {@code def}; with {@code raise} true (the {@code
    * get*OrThrow} family) every failure, and a missing value, throws instead. {@code failureOutcome}
    * is the read-failure WARN's account of what the caller gets back (unused when {@code raise} is
-   * true).
+   * true). With {@code full} false the result carries only value, reason and error code: no
+   * variant, error message or metadata (the typed getters, featureIsOn and the log-level lookup,
+   * which read nothing else). Evaluation, telemetry and WARNs are the same either way.
    */
   @SuppressWarnings("unchecked")
   private <T> EvaluationDetails<T> evaluateTyped(
@@ -2685,10 +2731,12 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       ValueType expectedType,
       Class<T> javaType,
       boolean raise,
-      String failureOutcome) {
+      String failureOutcome,
+      boolean full) {
     // Getters never block on init (design B.3): the constructor is the only gate.
     if (closed) {
       if (raise) throw new IllegalStateException(CLOSED_MESSAGE);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.GENERAL);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2702,6 +2750,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     // refresh()); a failed init future must not shadow it (qfg-9p4i.4).
     if (!initialized) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.PROVIDER_NOT_READY);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2716,6 +2765,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     ConfigRow cfg = store.getConfig(key);
     if (cfg == null) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.FLAG_NOT_FOUND);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2735,6 +2785,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "config \"" + key + "\" is " + cfg.valueType() + ", caller expected " + expectedType;
       if (raise) throw new QuonfigTypeMismatchException(msg);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.TYPE_MISMATCH);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2755,6 +2806,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       }
       warnReadFailure(
           key, "evaluation failed (" + e.getClass().getSimpleName() + ")", failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.GENERAL);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2767,6 +2819,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
     if (!match.isMatch()) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.DEFAULT, null);
       return new EvaluationDetails<>(
           def,
           Reason.DEFAULT,
@@ -2783,14 +2836,17 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     } catch (ResolverException e) {
       if (raise) throw resolverFailure(key, e);
       warnReadFailure(key, e.getMessage(), failureOutcome);
+      ErrorCode code =
+          e.kind() == ResolverException.Kind.UNABLE_TO_COERCE
+              ? ErrorCode.PARSE_ERROR
+              : ErrorCode.GENERAL;
+      if (!full) return valueOnly(def, Reason.ERROR, code);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
           variantFor(Reason.ERROR, -1, -1),
           null,
-          e.kind() == ResolverException.Kind.UNABLE_TO_COERCE
-              ? ErrorCode.PARSE_ERROR
-              : ErrorCode.GENERAL,
+          code,
           "resolve failed for \"" + key + "\": " + e.getMessage(),
           metadataFor(cfg, Reason.ERROR, match.ruleIndex(), match.weightedValueIndex()));
     }
@@ -2815,6 +2871,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       String msg = "config \"" + key + "\" has a malformed " + expectedType + " value";
       if (raise) throw new QuonfigCoercionException(msg);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.PARSE_ERROR);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2827,6 +2884,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       String msg = "cannot return \"" + key + "\" as " + expectedType + ": " + e.getMessage();
       if (raise) throw new QuonfigTypeMismatchException(msg, e);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.TYPE_MISMATCH);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2863,11 +2921,30 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
               reasonNumber(r)));
     }
 
+    if (!full) {
+      warnMissingHashProperty(cfg, match);
+      return valueOnly(typed, r, null);
+    }
     Integer variantIndex = r == Reason.SPLIT ? match.weightedValueIndex() : null;
     Map<String, Object> metadata =
         metadataFor(cfg, r, match.ruleIndex(), match.weightedValueIndex());
     if (match.missingHashProperty() != null) {
       metadata.put("hashPropertyMissing", true);
+    }
+    warnMissingHashProperty(cfg, match);
+    return new EvaluationDetails<>(
+        typed,
+        r,
+        variantFor(r, match.ruleIndex(), match.weightedValueIndex()),
+        variantIndex,
+        null,
+        null,
+        metadata);
+  }
+
+  /** WARN once per config key when a weighted rollout hashed on a missing property. */
+  private void warnMissingHashProperty(ConfigRow cfg, EvaluationMatch match) {
+    if (match.missingHashProperty() != null) {
       if (warnedMissingHashProperty.add(cfg.key())) {
         options
             .logger()
@@ -2878,14 +2955,6 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
                 match.missingHashProperty());
       }
     }
-    return new EvaluationDetails<>(
-        typed,
-        r,
-        variantFor(r, match.ruleIndex(), match.weightedValueIndex()),
-        variantIndex,
-        null,
-        null,
-        metadata);
   }
 
   /** Outcome text for a read with no caller default that reports {@link Reason#ERROR}. */
