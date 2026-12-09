@@ -11,15 +11,86 @@ import java.util.Map;
  * reforge.current-time} resolve to the current wall-clock time in milliseconds since the epoch.
  */
 public final class ContextSet {
-  private final Map<String, Map<String, Object>> data = new LinkedHashMap<>();
+  /**
+   * The named contexts. For a layered view (see {@link #layered}) this stays null until something
+   * asks for the whole map ({@link #data()} or {@link #withNamedContext}); lookups go through the
+   * layers instead.
+   */
+  private Map<String, Map<String, Object>> data;
+
+  /** Layered view only: the layer whose named contexts win, and the one under it. */
+  private final ContextSet over;
+
+  private final ContextSet under;
+
+  public ContextSet() {
+    this.data = new LinkedHashMap<>();
+    this.over = null;
+    this.under = null;
+  }
+
+  private ContextSet(ContextSet under, ContextSet over) {
+    this.data = null;
+    this.over = over;
+    this.under = under;
+  }
+
+  /**
+   * A view of {@code base} with {@code overlay} on top, without copying either: a named context in
+   * {@code overlay} replaces the whole named context of the same name in {@code base}. Lookups read
+   * the layers in place. {@link #data()} returns the merged map (base's names in base's order, then
+   * overlay-only names in overlay's order), built once on first use; the inner maps are the layers'
+   * own. Like any ContextSet it is not thread-safe, and the layers must not change while the view
+   * is in use. A null argument returns the other one.
+   *
+   * <p>Used by the client for the global, bound and per-call contexts of one evaluation.
+   *
+   * @since 2.5.1
+   */
+  public static ContextSet layered(ContextSet base, ContextSet overlay) {
+    if (base == null) return overlay;
+    if (overlay == null) return base;
+    if (!base.noNullContext() || !overlay.noNullContext()) {
+      // A null named context (put straight into data()) cannot be copied: keep the copying merge,
+      // and with it the NullPointerException it has always thrown for one.
+      ContextSet out = new ContextSet();
+      for (Map.Entry<String, Map<String, Object>> e : base.data().entrySet()) {
+        out.withNamedContext(e.getKey(), e.getValue());
+      }
+      for (Map.Entry<String, Map<String, Object>> e : overlay.data().entrySet()) {
+        out.withNamedContext(e.getKey(), e.getValue());
+      }
+      return out;
+    }
+    return new ContextSet(base, overlay);
+  }
 
   public ContextSet withNamedContext(String name, Map<String, Object> values) {
-    data.put(name, new LinkedHashMap<>(values));
+    data().put(name, new LinkedHashMap<>(values));
     return this;
   }
 
   public Map<String, Map<String, Object>> data() {
-    return data;
+    Map<String, Map<String, Object>> d = data;
+    if (d == null) {
+      d = new LinkedHashMap<>(under.data());
+      d.putAll(over.data());
+      data = d;
+    }
+    return d;
+  }
+
+  /** True when every named context, in every layer, is non-null. */
+  private boolean noNullContext() {
+    if (data != null) return !data.containsValue(null);
+    return under.noNullContext() && over.noNullContext();
+  }
+
+  /** The named context {@code name}, or null when no layer has it. */
+  private Map<String, Object> named(String name) {
+    if (data != null) return data.get(name);
+    Map<String, Object> m = over.named(name);
+    return m != null ? m : under.named(name);
   }
 
   public Lookup getContextValue(String propertyName) {
@@ -43,7 +114,7 @@ public final class ContextSet {
       contextName = propertyName.substring(0, dot);
       key = propertyName.substring(dot + 1);
     }
-    Map<String, Object> nc = data.get(contextName);
+    Map<String, Object> nc = named(contextName);
     if (nc == null) return Lookup.absent();
     if (!nc.containsKey(key)) return Lookup.absent();
     return Lookup.present(nc.get(key));

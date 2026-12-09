@@ -3185,19 +3185,14 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     }
   }
 
-  /** Per-call merge — bound + per-call. Per-call wins on key collision. */
+  /**
+   * Per-call merge — global + bound + per-call. A named context in {@code overlay} replaces the
+   * whole named context of the same name in {@code base}. A layered view: nothing is copied (see
+   * {@link ContextSet#layered}).
+   */
   static ContextSet merge(ContextSet base, ContextSet overlay) {
     if (base == null && overlay == null) return new ContextSet();
-    if (base == null) return overlay;
-    if (overlay == null) return base;
-    ContextSet out = new ContextSet();
-    for (Map.Entry<String, Map<String, Object>> e : base.data().entrySet()) {
-      out.withNamedContext(e.getKey(), e.getValue());
-    }
-    for (Map.Entry<String, Map<String, Object>> e : overlay.data().entrySet()) {
-      out.withNamedContext(e.getKey(), e.getValue());
-    }
-    return out;
+    return ContextSet.layered(base, overlay);
   }
 
   /** Read-only in-memory ConfigStore backed by a map of key → ConfigRow. */
