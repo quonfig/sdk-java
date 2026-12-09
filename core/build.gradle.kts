@@ -28,3 +28,19 @@ tasks.named<ProcessResources>("processResources") {
 tasks.named<Test>("test") {
     systemProperty("quonfig.expectedSdkVersion", project.version.toString())
 }
+
+// Runner for the canonical benchmark workload in integration-test-data bench/ (qfg-hcu43.5).
+// Run by hand; it is not part of `check` and never gates CI:
+//   ./gradlew :core:bench                          # JSON lines on stdout
+//   ./gradlew :core:bench -PbenchOut=/tmp/b.jsonl  # JSON lines to a file
+//   ./gradlew :core:bench -PbenchJavaHome=$JAVA_HOME  # measure on another JVM than the toolchain
+tasks.register<JavaExec>("bench") {
+    description = "Runs the integration-test-data bench/ scenarios and prints JSON lines."
+    group = "benchmark"
+    classpath = project.extensions.getByType<SourceSetContainer>()["test"].runtimeClasspath
+    mainClass.set("com.quonfig.sdk.bench.BenchRunner")
+    workingDir = rootProject.projectDir
+    jvmArgs("-Xmx1g")
+    providers.gradleProperty("benchOut").orNull?.let { args("--out", it) }
+    providers.gradleProperty("benchJavaHome").orNull?.let { setExecutable("$it/bin/java") }
+}
