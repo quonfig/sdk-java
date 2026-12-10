@@ -222,7 +222,7 @@ class Qf1VectorsTest {
   @TestFactory
   Stream<DynamicTest> negatives() {
     List<JsonNode> cases = list("negative");
-    assertEquals(58, cases.size(), "vector count changed: review new cases");
+    assertEquals(66, cases.size(), "vector count changed: review new cases");
     return cases.stream()
         .map(
             n ->
@@ -246,7 +246,7 @@ class Qf1VectorsTest {
   @Test
   void mustRejectCasesArePresent() {
     long n = list("negative").stream().filter(c -> c.get("mustReject").asBoolean()).count();
-    assertEquals(34, n);
+    assertEquals(41, n);
   }
 
   // ----- key entries and env values -----
@@ -282,6 +282,19 @@ class Qf1VectorsTest {
                     TreeSet<String> want = new TreeSet<>();
                     c.get("expectedFingerprints").forEach(f -> want.add(f.asText()));
                     assertEquals(new ArrayList<>(want), parsed.fingerprints());
+                    // Future-version entries (6.2 step 4): skipped, by 1-based position and
+                    // version prefix only.
+                    List<String> wantSkipped = new ArrayList<>();
+                    if (c.has("expectedSkipped")) {
+                      c.get("expectedSkipped")
+                          .forEach(
+                              s ->
+                                  wantSkipped.add(
+                                      s.get("position").asInt() + ":" + s.get("version").asText()));
+                    }
+                    List<String> gotSkipped = new ArrayList<>();
+                    parsed.skipped().forEach(s -> gotSkipped.add(s.position() + ":" + s.version()));
+                    assertEquals(wantSkipped, gotSkipped);
                   } else {
                     Qf1Reader.Qf1Exception e =
                         assertThrows(
@@ -295,7 +308,7 @@ class Qf1VectorsTest {
                 }
               }));
     }
-    assertEquals(18, out.size());
+    assertEquals(27, out.size());
     return out.stream();
   }
 
@@ -324,6 +337,42 @@ class Qf1VectorsTest {
             () -> Qf1Reader.parseKeyset("QUONFIG_KEYSET_TEST", " ,," + good + ", ,not-a-key,"));
     assertEquals(
         "qf1 keyset_invalid: QUONFIG_KEYSET_TEST entry 2 is not a qf1 private key", e.getMessage());
+  }
+
+  @Test
+  void futureVersionEntriesAreSkippedWithOneWarningThatNeverShowsTheBody() throws Exception {
+    // 6.2 step 4 (qfg-0wbpl.7): a well-formed qfN-priv- entry with N > 1 is skipped with one
+    // warning naming the keyset, the 1-based positions and the version prefixes, never the body.
+    JsonNode p =
+        list("decryptOnly").stream()
+            .filter(c -> "env-future-entry-after-qf1-key".equals(c.get("name").asText()))
+            .findFirst()
+            .orElseThrow();
+    List<String> warnings = new ArrayList<>();
+    Qf1Reader reader = new Qf1Reader(envOf(p.get("env")), warnings::add);
+    assertEquals(p.get("plaintext").asText(), reader.decrypt(p.get("ciphertext").asText()));
+    assertEquals(p.get("plaintext").asText(), reader.decrypt(p.get("ciphertext").asText()));
+    assertEquals(1, warnings.size(), "one warning per parse, not per read: " + warnings);
+    String w = warnings.get(0);
+    assertTrue(w.contains("QUONFIG_KEYSET_TEST"), w);
+    assertTrue(w.contains("entry 2 (qf2)"), w);
+    assertNoEnvLeak(w, p.get("env").get("QUONFIG_KEYSET_TEST").asText());
+  }
+
+  @Test
+  void onlyFutureVersionEntriesIsKeyNotHeldWithAnEmptyHeldList() {
+    JsonNode n = negativeNamed("keyset-only-future-entries");
+    List<String> warnings = new ArrayList<>();
+    Qf1Reader.Qf1Exception e =
+        assertThrows(
+            Qf1Reader.Qf1Exception.class,
+            () ->
+                new Qf1Reader(envOf(n.get("env")), warnings::add)
+                    .decrypt(n.get("ciphertext").asText()));
+    assertEquals("key_not_held", e.errorClass().wireName());
+    assertTrue(e.getMessage().endsWith("fingerprints []"), e.getMessage());
+    assertEquals(1, warnings.size(), warnings.toString());
+    assertTrue(warnings.get(0).contains("entry 1 (qf2), entry 2 (qf10)"), warnings.get(0));
   }
 
   @Test
@@ -898,8 +947,8 @@ class Qf1VectorsTest {
   static void assertNoEnvLeak(String text, String envValue) {
     for (String piece : envValue.split(",", -1)) {
       String p = piece.replaceAll("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$", "");
-      int i = p.indexOf("qf1-priv-");
-      String body = i >= 0 ? p.substring(i + 9) : p;
+      // Any version's private prefix (qf1-priv-, qf2-priv-, qf10-priv-, ...) is not the body.
+      String body = p.replaceFirst("^.*?qf[0-9]+-priv-", "");
       if (body.length() >= 12) assertFalse(text.contains(body.substring(0, 12)), text);
     }
   }

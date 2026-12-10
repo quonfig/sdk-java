@@ -197,7 +197,8 @@ class Qf1RefusalTest {
       } catch (Qf1Reader.Qf1Exception ex) {
         throw new AssertionError(ex.getMessage());
       }
-      Qf1Reader.Keyset viaRejecting = new Qf1Reader.Keyset(parsed.name, parsed.keys, rejecting);
+      Qf1Reader.Keyset viaRejecting =
+          new Qf1Reader.Keyset(parsed.name, parsed.keys, parsed.skipped, rejecting);
       Qf1Reader.Qf1Exception e =
           assertThrows(Qf1Reader.Qf1Exception.class, () -> viaRejecting.open(Qf1Reader.parse(ct)));
       assertEquals(
