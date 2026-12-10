@@ -16,10 +16,7 @@ import org.junit.jupiter.api.Test;
 
 class ResolverTest {
 
-  // An OLD-format (decryptWith) AES-GCM pairing that the old path decrypted to "hello.world".
-  // The SDK no longer reads that format; the tests below prove it fails instead (qf1 R1).
-  private static final String FIXTURE_KEY_HEX =
-      "c87ba22d8662282abe8a0e4651327b579cb64a454ab0f4c170b45b15f049a221";
+  // A stored confidential string whose redaction other SDKs pin as "*****936c9".
   private static final String FIXTURE_CIPHERTEXT =
       "875247386844c18c58a97c--b307b97a8288ac9da3ce0cf2--7ab0c32e044869e355586ed653a435de";
 
@@ -270,54 +267,6 @@ class ResolverTest {
     }
   }
 
-  // ----- qf1 spec 13.3 R1: a value that still carries decryptWith always fails -----
-
-  @Test
-  void resolve_decryptWith_failsEvenWhenTheOldKeyWouldDecryptIt() {
-    // The old path would have decrypted this to "hello.world"; the SDK must not read it any more,
-    // and must not return the old ciphertext as a value either.
-    ConfigRow keyCfg =
-        row(
-            "prefab.secrets.encryption.key",
-            ValueType.STRING,
-            new Value(ValueType.PROVIDED, new ProvidedValue("ENV_VAR", "ENCRYPTION_KEY_HEX")));
-    MapStore store = new MapStore().put(keyCfg);
-    Value secretVal =
-        new Value(ValueType.STRING, FIXTURE_CIPHERTEXT, true, "prefab.secrets.encryption.key");
-    ConfigRow secretCfg = rowNoRules("a.secret.config", ValueType.STRING);
-    Resolver r =
-        new Resolver(
-            store,
-            new Evaluator(store),
-            key ->
-                "ENCRYPTION_KEY_HEX".equals(key) ? Optional.of(FIXTURE_KEY_HEX) : Optional.empty());
-
-    ResolverException ex =
-        assertThrows(
-            ResolverException.class, () -> r.resolve(secretVal, secretCfg, "", new ContextSet()));
-    assertEquals(ResolverException.Kind.UNABLE_TO_DECRYPT, ex.kind());
-    assertTrue(ex.getMessage().contains("decryptWith"), ex.getMessage());
-    assertFalse(ex.getMessage().contains(FIXTURE_CIPHERTEXT), ex.getMessage());
-    assertNull(ex.getCause());
-  }
-
-  @Test
-  void resolve_decryptWith_failsWithoutConfidentialAndWithoutAnyLookup() {
-    Value v = new Value(ValueType.STRING, FIXTURE_CIPHERTEXT, false, "k.self");
-    Resolver r =
-        new Resolver(
-            new MapStore(),
-            new Evaluator(new MapStore()),
-            key -> {
-              throw new AssertionError("no env var may be read, got " + key);
-            });
-    ResolverException ex =
-        assertThrows(
-            ResolverException.class,
-            () -> r.resolve(v, rowNoRules("a.secret", ValueType.STRING), "", new ContextSet()));
-    assertEquals(ResolverException.Kind.UNABLE_TO_DECRYPT, ex.kind());
-  }
-
   @Test
   void resolve_secretWhoseValueIsNotAString_failsAsMalformed() {
     ConfigRow cfg =
@@ -341,7 +290,7 @@ class ResolverTest {
   @Test
   void resolve_qf1StringOutsideTheSecretFamily_isReturnedUnchanged() {
     String looksLikeQf1 = "qf1:QUONFIG_KEYSET:00000000:AAAA";
-    Value v = new Value(ValueType.STRING, looksLikeQf1, true, null);
+    Value v = new Value(ValueType.STRING, looksLikeQf1, true);
     Resolver r = new Resolver(null, null, key -> Optional.empty());
     assertEquals(
         v, r.resolve(v, rowNoRules("plain.config", ValueType.STRING), "", new ContextSet()));
@@ -365,39 +314,10 @@ class ResolverTest {
     Resolver r = new Resolver(null, null, k -> Optional.of(key.privateEntry));
     for (boolean storedConfidential : new boolean[] {true, false}) {
       Value out =
-          r.resolve(
-              new Value(ValueType.STRING, ct, storedConfidential, null), cfg, "", new ContextSet());
+          r.resolve(new Value(ValueType.STRING, ct, storedConfidential), cfg, "", new ContextSet());
       assertEquals("p", out.value());
       assertTrue(out.confidential());
-      assertNull(out.decryptWith());
     }
-  }
-
-  @Test
-  void resolve_secretThatAlsoCarriesDecryptWith_failsWithTheDecryptWithError() throws Exception {
-    // R1 beats the secret path: a valid qf1 value that also carries decryptWith is NOT decrypted.
-    Qf1TestSeal.Key key = Qf1TestSeal.mint();
-    String ct =
-        Qf1TestSeal.seal(
-            "QUONFIG_KEYSET_C", key, "p".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    ConfigRow cfg =
-        new ConfigRow(
-            "s",
-            "s",
-            ConfigType.SECRET,
-            ValueType.STRING,
-            false,
-            new RuleSet(Collections.emptyList()),
-            Collections.emptyList());
-    Resolver r = new Resolver(null, null, k -> Optional.of(key.privateEntry));
-    ResolverException ex =
-        assertThrows(
-            ResolverException.class,
-            () ->
-                r.resolve(
-                    new Value(ValueType.STRING, ct, true, "old.key"), cfg, "", new ContextSet()));
-    assertEquals(ResolverException.Kind.UNABLE_TO_DECRYPT, ex.kind());
-    assertTrue(ex.getMessage().contains("decryptWith"), ex.getMessage());
   }
 
   // ----- ReportableValueFor: telemetry redaction -----
@@ -412,16 +332,15 @@ class ResolverTest {
   void reportableValueFor_returnsRedactedFormForConfidential() {
     // md5("875247386844c18c58a97c--b307b97a8288ac9da3ce0cf2--7ab0c32e044869e355586ed653a435de")
     // = "936c9..." — sdk-go and sdk-node both expect "*****936c9".
-    Value secret =
-        new Value(ValueType.STRING, FIXTURE_CIPHERTEXT, true, "prefab.secrets.encryption.key");
+    Value secret = new Value(ValueType.STRING, FIXTURE_CIPHERTEXT, true);
     Optional<String> out = Resolver.reportableValueFor(secret);
     assertTrue(out.isPresent());
     assertEquals("*****936c9", out.get());
   }
 
   @Test
-  void reportableValueFor_handlesPlainConfidentialNoDecryptWith() {
-    Value secret = new Value(ValueType.STRING, "raw-secret", true, null);
+  void reportableValueFor_handlesPlainConfidential() {
+    Value secret = new Value(ValueType.STRING, "raw-secret", true);
     Optional<String> out = Resolver.reportableValueFor(secret);
     assertTrue(out.isPresent());
     assertTrue(out.get().startsWith("*****"));

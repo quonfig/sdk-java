@@ -191,15 +191,10 @@ public final class DatadirLoader {
         out.add(r);
         continue;
       }
-      // Keep decryptWith, so a leftover old value still fails with the decryptWith error (R1).
       out.add(
           new Rule(
               r.criteria(),
-              new Value(
-                  ValueType.STRING,
-                  java.util.Map.of(SHAPE_ERROR_KEY, error),
-                  true,
-                  v.decryptWith())));
+              new Value(ValueType.STRING, java.util.Map.of(SHAPE_ERROR_KEY, error), true)));
     }
     return out;
   }

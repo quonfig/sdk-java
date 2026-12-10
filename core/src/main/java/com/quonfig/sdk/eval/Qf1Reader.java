@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -35,6 +36,7 @@ import javax.crypto.Mac;
 import javax.crypto.NoSuchPaddingException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.slf4j.LoggerFactory;
 
 /**
  * The read side of the qf1 secret format: parses a stored {@code
@@ -120,6 +122,16 @@ final class Qf1Reader {
   private static final Pattern OTHER_VERSION = Pattern.compile("qf[1-9][0-9]*:");
   private static final Pattern BASE64URL = Pattern.compile("[A-Za-z0-9_-]+");
 
+  /**
+   * A private entry of a FUTURE qf version (qf2, qf3, ..., qf10, ...), spec 6.2 step 4 (revised by
+   * qfg-0wbpl.1). Such an entry is skipped, not parsed and not counted, so a keyset can hold a qf2
+   * key next to its qf1 keys before this SDK reads qf2. Anything else that is not a qf1 private key
+   * (qf0, a leading zero, upper case, a public entry, a bad character, whitespace inside) is still
+   * keyset_invalid.
+   */
+  private static final Pattern FUTURE_PRIVATE_ENTRY =
+      Pattern.compile("(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+");
+
   /** X25519 base point u = 9, little-endian. */
   private static final byte[] BASE_POINT = basePoint();
 
@@ -148,21 +160,36 @@ final class Qf1Reader {
         }
       };
 
+  /** Where the one warning about skipped future-version entries goes by default. */
+  private static final Consumer<String> DEFAULT_WARN =
+      LoggerFactory.getLogger("com.quonfig.sdk")::warn;
+
   private final Resolver.EnvLookup envLookup;
   private final Jca jca;
+  private final Consumer<String> warn;
   private final Map<String, CachedKeyset> cache = new ConcurrentHashMap<>();
 
   /** Most keyset names cached per reader; names are writer-chosen, so the map is bounded. */
   static final int MAX_CACHED_KEYSETS = 64;
 
   Qf1Reader(Resolver.EnvLookup envLookup) {
-    this(envLookup, DEFAULT_JCA);
+    this(envLookup, DEFAULT_JCA, DEFAULT_WARN);
   }
 
   Qf1Reader(Resolver.EnvLookup envLookup, Jca jca) {
+    this(envLookup, jca, DEFAULT_WARN);
+  }
+
+  /** Tests only: a reader whose skipped-entry warning goes to {@code warn}. */
+  Qf1Reader(Resolver.EnvLookup envLookup, Consumer<String> warn) {
+    this(envLookup, DEFAULT_JCA, warn);
+  }
+
+  private Qf1Reader(Resolver.EnvLookup envLookup, Jca jca, Consumer<String> warn) {
     if (envLookup == null) throw new IllegalArgumentException("envLookup is required");
     this.envLookup = envLookup;
     this.jca = jca;
+    this.warn = warn;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -224,7 +251,10 @@ final class Qf1Reader {
     }
     CachedKeyset fresh;
     try {
-      fresh = new CachedKeyset(digest, parseKeyset(name, value, jca), null, null);
+      Keyset parsed = parseKeyset(name, value, jca);
+      // One warning per parse (a new env value), never per read; positions and versions only.
+      if (!parsed.skipped.isEmpty()) warn.accept(skippedEntriesWarning(name, parsed.skipped));
+      fresh = new CachedKeyset(digest, parsed, null, null);
     } catch (Qf1Exception e) {
       fresh = new CachedKeyset(digest, null, e.errorClass(), e.detail());
     }
@@ -408,21 +438,65 @@ final class Qf1Reader {
     }
   }
 
+  /** A skipped future-version entry: its 1-based position and version prefix. Never its body. */
+  static final class SkippedEntry {
+    private final int position;
+    private final String version;
+
+    SkippedEntry(int position, String version) {
+      this.position = position;
+      this.version = version;
+    }
+
+    int position() {
+      return position;
+    }
+
+    String version() {
+      return version;
+    }
+  }
+
+  /** The one warning for a parse that skipped entries: the keyset, positions and versions only. */
+  static String skippedEntriesWarning(String name, List<SkippedEntry> skipped) {
+    StringBuilder where = new StringBuilder();
+    for (SkippedEntry e : skipped) {
+      if (where.length() > 0) where.append(", ");
+      where.append("entry ").append(e.position).append(" (").append(e.version).append(")");
+    }
+    boolean one = skipped.size() == 1;
+    return "qf1: "
+        + shown(name)
+        + " "
+        + where
+        + (one ? " is a private key" : " are private keys")
+        + " of a newer secret format than this version of the SDK reads; "
+        + (one ? "it is" : "they are")
+        + " ignored";
+  }
+
   /** A parsed keyset env var: fingerprint to key (6.2). Immutable. */
   static final class Keyset {
     final String name;
     final Map<String, HeldKey> keys;
+    final List<SkippedEntry> skipped;
     private final Jca jca;
 
-    Keyset(String name, Map<String, HeldKey> keys, Jca jca) {
+    Keyset(String name, Map<String, HeldKey> keys, List<SkippedEntry> skipped, Jca jca) {
       this.name = name;
       this.keys = keys;
+      this.skipped = skipped;
       this.jca = jca;
     }
 
     /** Held fingerprints, sorted. Fingerprints are public. */
     List<String> fingerprints() {
       return new ArrayList<>(new TreeSet<>(keys.keySet()));
+    }
+
+    /** Future-version entries the env var also holds, skipped (6.2 step 4), in order. */
+    List<SkippedEntry> skipped() {
+      return skipped;
     }
 
     /** Spec 8 steps 3 to 7. Looks the key up by fingerprint; never tries keys one by one. */
@@ -497,8 +571,14 @@ final class Qf1Reader {
     // Spec 6.2 step 4 before step 5: every entry must parse before any key is derived, so a bad
     // entry is keyset_invalid even on a runtime that would refuse the derivation.
     List<byte[]> raws = new ArrayList<>(entries.size());
+    List<SkippedEntry> skipped = new ArrayList<>();
     try {
       for (int i = 0; i < entries.size(); i++) {
+        java.util.regex.Matcher future = FUTURE_PRIVATE_ENTRY.matcher(entries.get(i));
+        if (future.matches()) {
+          skipped.add(new SkippedEntry(i + 1, future.group(1)));
+          continue;
+        }
         try {
           raws.add(parsePrivateKeyEntry(entries.get(i)));
         } catch (Qf1Exception e) {
@@ -525,7 +605,7 @@ final class Qf1Reader {
         }
         keys.put(fp, new HeldKey(priv, pub));
       }
-      return new Keyset(name, Map.copyOf(keys), jca);
+      return new Keyset(name, Map.copyOf(keys), List.copyOf(skipped), jca);
     } finally {
       for (byte[] raw : raws) Arrays.fill(raw, (byte) 0);
     }

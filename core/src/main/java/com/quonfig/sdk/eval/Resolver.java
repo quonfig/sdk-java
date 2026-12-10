@@ -41,8 +41,8 @@ public final class Resolver {
   private final Qf1Reader qf1;
 
   /**
-   * @param configStore unused since qf1 secrets replaced {@code decryptWith} key configs; kept so
-   *     the constructor signature does not change
+   * @param configStore unused since qf1 secrets replaced key configs; kept so the constructor
+   *     signature does not change
    * @param evaluator unused, as {@code configStore}
    * @param envLookup env source for ENV_VAR values and {@code QUONFIG_KEYSET*} keysets; {@code
    *     null} means {@link #DEFAULT_ENV_LOOKUP}
@@ -60,7 +60,7 @@ public final class Resolver {
 
   /**
    * Returns the redacted form of a value for telemetry, or {@link Optional#empty()} if the value is
-   * plain (non-confidential and not requiring decryption).
+   * not confidential.
    *
    * <p>The hash is computed over the raw stored string — the qf1 ciphertext for a secret, the
    * plaintext for a plain confidential — so the redaction is stable across evaluations. Callers
@@ -68,9 +68,7 @@ public final class Resolver {
    */
   public static Optional<String> reportableValueFor(Value val) {
     if (val == null) return Optional.empty();
-    if (!val.confidential() && (val.decryptWith() == null || val.decryptWith().isEmpty())) {
-      return Optional.empty();
-    }
+    if (!val.confidential()) return Optional.empty();
     String raw = stringOf(val.value());
     try {
       MessageDigest md = MessageDigest.getInstance("MD5");
@@ -86,20 +84,10 @@ public final class Resolver {
   /**
    * Resolves a value to its final form. Returns the input unchanged for plain values; materializes
    * env-var-sourced values; decrypts qf1 secrets (a value of a {@link ConfigType#SECRET} config).
-   *
-   * <p>A value that still carries {@code decryptWith} (the old secrets format) fails with {@link
-   * ResolverException.Kind#UNABLE_TO_DECRYPT}: this SDK no longer reads it and never returns its
-   * ciphertext as a value (qf1 spec 13.3 R1).
    */
   public Value resolve(Value val, ConfigRow cfg, String envId, ContextSet contexts) {
     if (val == null) return null;
 
-    if (val.decryptWith() != null && !val.decryptWith().isEmpty()) {
-      throw new ResolverException(
-          ResolverException.Kind.UNABLE_TO_DECRYPT,
-          "value carries decryptWith (the old secrets format), which this SDK no longer reads;"
-              + " store it in secrets/ as a qf1 value");
-    }
     if (cfg != null && cfg.type() == ConfigType.SECRET) {
       return resolveSecret(val);
     }
@@ -129,7 +117,7 @@ public final class Resolver {
               + (reason instanceof String ? reason : "a secret value must be a qf1 string"));
     }
     try {
-      return new Value(ValueType.STRING, qf1.decrypt((String) payload), true, null);
+      return new Value(ValueType.STRING, qf1.decrypt((String) payload), true);
     } catch (Qf1Reader.Qf1Exception e) {
       throw new ResolverException(ResolverException.Kind.UNABLE_TO_DECRYPT, e.getMessage());
     } catch (RuntimeException e) {

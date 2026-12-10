@@ -139,8 +139,11 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
   that exact name. Keyset names match `QUONFIG_KEYSET`, `QUONFIG_KEYSET_<NAME>` (uppercase letters,
   digits and `_`-separated parts). The variable holds one or more `qf1-priv-...` entries separated
   by commas; spaces, tabs and newlines around an entry are ignored. During a key rotation it holds
-  both the old and the new entry. The SDK reads keysets through `Options.Builder#envLookup`, so a
-  test can inject them.
+  both the old and the new entry. An entry of a later key format (`qf2-priv-...`, `qf3-priv-...`)
+  is skipped with one WARN that names the keyset and the entry's position, never its body, and the
+  `qf1-priv-` entries are still used (3.0.0 and later), so the variable can hold a future key before
+  this SDK reads it. The SDK reads keysets through `Options.Builder#envLookup`, so a test can inject
+  them.
 - **A missing or broken keyset fails only those reads.** The client still starts and serves every
   other key. A read of an affected secret behaves like any value that cannot be decrypted: the typed
   getter returns your default and logs one WARN, the `*Details` variant reports `Reason.ERROR`, and
@@ -153,16 +156,18 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
   Over the network, entries of type `secret` are read the same way.
 - **Telemetry never sees the plaintext.** Evaluation summaries report a secret with type `SECRET`
   and its value redacted (`*****` plus a short hash of the stored ciphertext).
-- **The old format is no longer read.** A value that still carries `decryptWith` (the old
-  `configs/` secrets keyed by `QUONFIG_ENCRYPTION_KEY*` configs) now fails like a value that cannot
-  be decrypted, instead of being decrypted. Move it to `secrets/` with the `qfg` CLI.
+- **qf1 is the only secrets format.** 3.0.0 removed the old `decryptWith` format completely. The
+  SDK no longer looks at a `decryptWith` field: like any unknown field it is ignored, so a
+  `configs/` value that still carries it is served as its stored text (the old ciphertext). Move
+  old secrets to `secrets/` with the `qfg` CLI before you upgrade.
 - **Minimum version.** Only sdk-java 2.5.0 and later read secrets. An older sdk-java never opens
   `secrets/` in datadir mode: a key that exists only in `secrets/` is missing, and a key that also
   has an old copy in `configs/` serves that old copy. Over the network an older SDK returns the raw
   `qf1:` string as the value. Upgrade every backend service that reads a secret before you create
-  it.
+  it. sdk-java 3.0.0 is the first release safe to run with a `qf2-priv-` entry in a keyset
+  variable; earlier releases fail every read of that keyset.
 - **Detecting the failure in code.** `QuonfigDecryptionException#errorClass()` returns the qf1
-  class (`key_not_held`, `keyset_missing`, ...), or `null` for a leftover `decryptWith` value.
+  class (`key_not_held`, `keyset_missing`, ...).
 
 ## Untyped details read
 

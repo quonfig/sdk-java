@@ -7,6 +7,7 @@ package com.quonfig.sdk.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -235,6 +236,276 @@ class GetOrRaiseTest {
             .build();
     try (Quonfig client = new Quonfig(o)) {
       assertThrows(QuonfigKeyNotFoundException.class, () -> client.getStringOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready STRING details report PROVIDER_NOT_READY")
+  void preReadyStringDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details =
+          client.getStringDetails("any-key", (String) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready INT details report PROVIDER_NOT_READY")
+  void preReadyIntDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details = client.getIntDetails("any-key", (Long) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready DOUBLE details report PROVIDER_NOT_READY")
+  void preReadyDoubleDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details =
+          client.getDoubleDetails("any-key", (Double) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready BOOLEAN details report PROVIDER_NOT_READY")
+  void preReadyBooleanDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details =
+          client.getBoolDetails("any-key", (Boolean) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready STRING_LIST details report PROVIDER_NOT_READY")
+  void preReadyStringListDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details =
+          client.getStringListDetails("any-key", (java.util.List<String>) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready JSON details report PROVIDER_NOT_READY")
+  void preReadyJsonDetailsReportProviderNotReady() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      com.quonfig.sdk.EvaluationDetails<?> details =
+          client.getJsonDetails("any-key", (Object) null);
+      assertEquals(com.quonfig.sdk.Reason.ERROR, details.reason());
+      assertEquals(com.quonfig.sdk.ErrorCode.PROVIDER_NOT_READY, details.errorCode());
+      assertNull(details.value());
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready enabled returns false")
+  void preReadyEnabledReturnsFalse() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertEquals(false, client.featureIsOn("any-flag", null));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready INT get_or_raise raises missing_default")
+  void preReadyIntGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getLongOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready DOUBLE get_or_raise raises missing_default")
+  void preReadyDoubleGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getDoubleOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready BOOLEAN get_or_raise raises missing_default")
+  void preReadyBooleanGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getBoolOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready STRING_LIST get_or_raise raises missing_default")
+  void preReadyStringListGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getStringListOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready DURATION get_or_raise raises missing_default")
+  void preReadyDurationGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getDurationOrThrow("any-key"));
+    }
+  }
+
+  @Test
+  @DisplayName("pre-ready JSON get_or_raise raises missing_default")
+  void preReadyJsonGetOrRaiseRaisesMissingDefault() throws Exception {
+    com.quonfig.sdk.Options o =
+        com.quonfig.sdk.Options.builder()
+            .sdkKey("itd-init-failure")
+            .apiUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .streamUrls(java.util.List.of("http://127.0.0.1:1", "http://127.0.0.1:2"))
+            .initTimeout(java.time.Duration.ofMillis(500))
+            .fallbackPollEnabled(false)
+            .enableQuonfigUserContext(false)
+            .disableTelemetry(true)
+            .onInitFailure(com.quonfig.sdk.OnInitFailure.CONTINUE)
+            .build();
+    try (Quonfig client = new Quonfig(o)) {
+      assertThrows(QuonfigKeyNotFoundException.class, () -> client.getJsonOrThrow("any-key"));
     }
   }
 
@@ -895,14 +1166,6 @@ class GetOrRaiseTest {
               raisedMessage.contains("qf1-priv-"),
               () -> "message contains " + "qf1-priv-" + ": " + raisedMessage);
         });
-  }
-
-  @Test
-  @DisplayName("raises unable_to_decrypt for a value that still carries decryptWith")
-  void raisesUnableToDecryptForAValueThatStillCarriesDecryptwith() throws Exception {
-    Quonfig client = TestSetup.client();
-    assertThrows(
-        QuonfigDecryptionException.class, () -> client.getStringOrThrow("qf1.legacy.decrypt.with"));
   }
 
   @Test

@@ -3,7 +3,6 @@ package com.quonfig.sdk;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,10 +39,10 @@ import org.slf4j.helpers.MessageFormatter;
 
 /**
  * qf1 secrets through the public client (qfg-8seuf.12): secrets/ loads last and wins, a missing
- * keyset fails only that read, parallel first reads agree, a leftover {@code decryptWith} value
- * fails (spec 13.3 R1), telemetry reports {@code SECRET} redacted over the stored ciphertext, and
- * no failing path leaks key material, the payload or the plaintext. Keys come from the vectors file
- * in the sibling integration-test-data checkout, never from the machine's env.
+ * keyset fails only that read, parallel first reads agree, a leftover {@code decryptWith} field is
+ * an ignored unknown field (3.0.0), telemetry reports {@code SECRET} redacted over the stored
+ * ciphertext, and no failing path leaks key material, the payload or the plaintext. Keys come from
+ * the vectors file in the sibling integration-test-data checkout, never from the machine's env.
  */
 class Qf1SecretsClientTest {
 
@@ -51,7 +50,7 @@ class Qf1SecretsClientTest {
   private static JsonNode vectors;
   private static Map<String, String> keysetEnv;
 
-  /** Corpus secrets that must fail, and the corpus value that still carries decryptWith. */
+  /** Corpus secrets that must fail. */
   private static final List<String> FAILING_SECRETS =
       List.of(
           "qf1.secret.cross.keyset",
@@ -60,8 +59,7 @@ class Qf1SecretsClientTest {
           "qf1.secret.keyset.name.invalid",
           "qf1.secret.low.order.ephemeral",
           "qf1.secret.tampered.header",
-          "qf1.secret.trailing.colon",
-          "qf1.legacy.decrypt.with");
+          "qf1.secret.trailing.colon");
 
   @BeforeAll
   static void loadVectors() throws Exception {
@@ -134,11 +132,10 @@ class Qf1SecretsClientTest {
   }
 
   @Test
-  void decryptsCorpusSecretsAndTheSecretShadowsItsConfigsTwin() {
+  void decryptsCorpusSecrets() {
     try (Quonfig q = corpusClient(keysetEnv, null)) {
       assertEquals("hello", q.getString("qf1.secret.short", null));
       assertEquals("", q.getString("qf1.secret.empty", null));
-      assertEquals("hello", q.getString("qf1.secret.shadowed", null));
       assertTrue(q.getString("qf1.secret.leading.bom", "").startsWith("﻿"));
     }
   }
@@ -183,18 +180,6 @@ class Qf1SecretsClientTest {
   }
 
   @Test
-  void leftoverDecryptWithValueFailsWithTheDecryptionError() {
-    try (Quonfig q = corpusClient(keysetEnv, null)) {
-      assertNull(q.getString("qf1.legacy.decrypt.with", null));
-      QuonfigDecryptionException e =
-          assertThrows(
-              QuonfigDecryptionException.class,
-              () -> q.getStringOrThrow("qf1.legacy.decrypt.with"));
-      assertTrue(e.getMessage().contains("decryptWith"), e.getMessage());
-    }
-  }
-
-  @Test
   void noFailingPathLeaksKeysPayloadOrPlaintext() {
     CaptureLogger log = new CaptureLogger();
     try (Quonfig q = corpusClient(keysetEnv, log)) {
@@ -211,9 +196,7 @@ class Qf1SecretsClientTest {
           assertNoLeak(t.toString(), stored);
           for (Throwable s : t.getSuppressed()) assertNoLeak(s.toString(), stored);
         }
-        assertTrue(
-            e.getMessage().contains("qf1 ") || e.getMessage().contains("decryptWith"),
-            e.getMessage());
+        assertTrue(e.getMessage().contains("qf1 "), e.getMessage());
       }
       // The same holds without any keyset at all.
     }
@@ -385,7 +368,10 @@ class Qf1SecretsClientTest {
   }
 
   @Test
-  void decryptWithOfEveryJsonTypeFailsThatReadOnly(@TempDir Path tmp) throws Exception {
+  void aLeftoverDecryptWithFieldOfAnyJsonTypeIsAnIgnoredUnknownField(@TempDir Path tmp)
+      throws Exception {
+    // 3.0.0 removed the old secrets format entirely: decryptWith is no longer read, so a value
+    // that still carries it is decoded like any value with an unknown field.
     Path ws = workspace(tmp);
     Map<String, String> shapes = new java.util.LinkedHashMap<>();
     shapes.put("dw.string", "\"some.key\"");
@@ -396,7 +382,6 @@ class Qf1SecretsClientTest {
     shapes.put("dw.array", "[]");
     shapes.put("dw.object", "{}");
     shapes.put("dw.object.full", "{\"k\":\"v\"}");
-    // None: JSON null and the empty string are "no decryptWith".
     shapes.put("dw.null", "null");
     shapes.put("dw.empty", "\"\"");
     for (Map.Entry<String, String> e : shapes.entrySet()) {
@@ -431,16 +416,8 @@ class Qf1SecretsClientTest {
                 .build())) {
       assertEquals("ok", q.getString("plain", null));
       for (String key : shapes.keySet()) {
-        if (key.equals("dw.null") || key.equals("dw.empty")) {
-          assertEquals("stored-text", q.getString(key, "d"), key);
-          continue;
-        }
-        assertEquals("d", q.getString(key, "d"), key);
-        QuonfigDecryptionException ex =
-            assertThrows(QuonfigDecryptionException.class, () -> q.getStringOrThrow(key), key);
-        assertTrue(ex.getMessage().contains("decryptWith"), ex.getMessage());
-        assertNull(ex.errorClass());
-        assertFalse(ex.getMessage().contains("stored-text"), ex.getMessage());
+        assertEquals("stored-text", q.getString(key, "d"), key);
+        assertEquals("stored-text", q.getStringOrThrow(key), key);
       }
     }
     // Options itself reads QUONFIG_BACKEND_SDK_KEY / QUONFIG_DOMAIN at build time; no keyset and
@@ -540,7 +517,9 @@ class Qf1SecretsClientTest {
   }
 
   @Test
-  void decryptWithBeatsTheSecretPathInDatadirAndOnTheWire(@TempDir Path tmp) throws Exception {
+  void aLeftoverDecryptWithFieldOnASecretIsIgnoredInDatadirAndOnTheWire(@TempDir Path tmp)
+      throws Exception {
+    // The secret is read as qf1 whatever else its value carries.
     JsonNode p = firstPositive();
     String ct = p.get("ciphertext").asText();
     String doc =
@@ -548,11 +527,10 @@ class Qf1SecretsClientTest {
             .replace("\"confidential\":true", "\"confidential\":true,\"decryptWith\":\"old.key\"");
     Path ws = workspace(tmp);
     Files.writeString(ws.resolve("secrets/both.json"), doc);
+    String plaintext = p.get("plaintext").asText();
     try (Quonfig q = tempClient(ws, k -> Optional.ofNullable(keysetEnv.get(k)), null)) {
-      assertEquals("d", q.getString("both", "d"));
-      QuonfigDecryptionException e =
-          assertThrows(QuonfigDecryptionException.class, () -> q.getStringOrThrow("both"));
-      assertTrue(e.getMessage().contains("decryptWith"), e.getMessage());
+      assertEquals(plaintext, q.getString("both", "d"));
+      assertEquals(plaintext, q.getStringOrThrow("both"));
     }
     ConfigEnvelope envelope =
         MAPPER.readValue(
@@ -568,9 +546,7 @@ class Qf1SecretsClientTest {
                 .disableTelemetry(true)
                 .enableQuonfigUserContext(false)
                 .build())) {
-      QuonfigDecryptionException e =
-          assertThrows(QuonfigDecryptionException.class, () -> q.getStringOrThrow("both"));
-      assertTrue(e.getMessage().contains("decryptWith"), e.getMessage());
+      assertEquals(plaintext, q.getStringOrThrow("both"));
     }
   }
 
