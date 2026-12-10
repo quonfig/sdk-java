@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fails when the integration-test-data refs pinned across this repo's workflows
-# differ (qfg-6vno.7). The unit pin (test.yaml), chaos.yaml and
-# failover-chaos.yaml must name ONE ITD tag, or the chaos gates silently run
-# older scenarios than the unit suite.
+# differ (qfg-6vno.7). The unit pin (test.yaml), chaos.yaml,
+# failover-chaos.yaml and bench.yaml must name ONE ITD tag, or the chaos gates
+# (and the weekly bench) silently run older data than the unit suite.
 #
 # A ref belongs to ITD when it sits in the same `with:` block as
 # `repository: quonfig/integration-test-data`. Usage: scripts/check-itd-refs.sh [workflows-dir]

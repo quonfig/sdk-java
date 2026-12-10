@@ -1,0 +1,140 @@
+name: Bench
+
+# Weekly run of the canonical SDK benchmark workload (integration-test-data
+# bench/, rules in bench/README.md) through sdk-java's runner
+# (`./gradlew :core:bench`, core/src/test/java/com/quonfig/sdk/bench/BenchRunner.java).
+# Plan: project/plans/sdk-eval-performance.md section 4, "Holding the gains"
+# (bead qfg-hcu43.8).
+#
+# It records numbers; it never gates anything. No pull_request, push or
+# workflow_call trigger, so it can never become a PR check or a required
+# check. Bytes per op are exact (ThreadMXBean, calling thread only); ns/op on a
+# shared GitHub runner is for trend only. The per-PR gate is the allocation
+# guard (ReadPathAllocationGuardTest, run by `test`), not this workflow.
+#
+# The bench uses the datadir workspace and a local telemetry sink only: no
+# api-delivery checkout and no QUONFIG_REPO_TOKEN.
+
+on:
+  schedule:
+    # Monday UTC, after this repo's weekly full chaos run (09:30).
+    - cron: "15 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: Bench (Java 17)
+    runs-on: ubuntu-latest
+    # The runner itself takes ~6 min (40 lines x (2 s warmup + 5 x 1 s runs)).
+    timeout-minutes: 20
+    # The `secrets` context cannot be referenced in step `if:` conditions, so
+    # surface the webhook's presence as a job-level env var (as chaos.yaml does
+    # for QUONFIG_REPO_TOKEN).
+    env:
+      HAS_SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK != '' }}
+      BENCH_OUT: ${{ github.workspace }}/bench-results/bench.jsonl
+    steps:
+      - name: Checkout sdk-java
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
+        with:
+          path: sdk-java
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Same tag as test.yaml, chaos.yaml and failover-chaos.yaml;
+          # scripts/check-itd-refs.sh (run by test.yaml) fails CI when they differ.
+          ref: v2026.12.09  # bench/ + corpus/golden-v1/ (qfg-hcu43); tag contains 7bd34bc
+
+      - name: Set up Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b  # v4
+
+      - name: Run bench
+        working-directory: sdk-java
+        run: |
+          mkdir -p "$(dirname "$BENCH_OUT")"
+          ./gradlew :core:bench -PbenchOut="$BENCH_OUT"
+          lines=$(wc -l < "$BENCH_OUT" | tr -d ' ')
+          echo "bench: wrote ${lines} JSON lines to ${BENCH_OUT}"
+          if [ "$lines" -eq 0 ]; then
+            echo "::error::the bench runner wrote no results"
+            exit 1
+          fi
+
+      - name: Upload results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: bench-sdk-java-${{ github.run_id }}
+          path: ${{ env.BENCH_OUT }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Write step summary
+        run: |
+          {
+            echo "## sdk-java bench"
+            echo
+            jq -r -s '"sdk_version `\(.[0].sdk_version)`, \(.[0].runtime), \(.[0].cpu), scenarios_version \(.[0].scenarios_version)"' "$BENCH_OUT"
+            echo
+            echo "Bytes per op are exact. ns/op on a shared GitHub runner is for trend only."
+            echo
+            echo "| scenario | case | telemetry | context | ns/op | bytes/op |"
+            echo "|---|---|---|---|---:|---:|"
+            jq -r '"| \(.scenario) | \(.case) | \(.telemetry) | \(.context_mode) | \(.ns_per_op) | \(.bytes_per_op // "n/a") |"' "$BENCH_OUT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post result to Slack
+        # Every run (schedule or dispatch; there is no other trigger) reports to
+        # #incoming-webhook via the org secret SLACK_CI_WEBHOOK, on success and
+        # on failure, the way chaos.yaml does.
+        if: always() && github.workflow == 'Bench'
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$HAS_SLACK_WEBHOOK" != "true" ]; then
+            echo "::error::SLACK_CI_WEBHOOK is not available to this run"
+            exit 1
+          fi
+          case "$STATUS" in
+            success) icon=":white_check_mark:" ;;
+            cancelled) icon=":heavy_minus_sign:" ;;
+            *) icon=":rotating_light:" ;;
+          esac
+          version=$(sed -n 's/^VERSION_NAME=//p' sdk-java/gradle.properties)
+          sha="${GITHUB_SHA:0:7}"
+          headline=""
+          if [ -s "$BENCH_OUT" ]; then
+            headline=$(jq -r -s '
+              map(select(.telemetry == "default"
+                and ((.scenario == "log-level" and .case == "d")
+                  or (.scenario == "flag-targeted" and .case == "default"))
+                and (.context_mode == "per_call" or .context_mode == "reused")))
+              | .[]
+              | "\(.scenario)/\(.case) telemetry=default \(.context_mode): \(.bytes_per_op) B/op, \(.ns_per_op) ns/op"
+            ' "$BENCH_OUT")
+          fi
+          text="${icon} *${GITHUB_REPOSITORY}* bench (${GITHUB_EVENT_NAME}): *${STATUS}*, ${version} @ ${sha} <${RUN_URL}|view run>"
+          if [ -n "$headline" ]; then
+            text="${text}"$'\n'"${headline}"$'\n'"Bytes per op are exact; runner ns/op is for trend only."
+          fi
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -sSf -X POST -H 'Content-type: application/json' --data @- "$SLACK_WEBHOOK"
+          echo
+          echo "slack: posted"
