@@ -56,7 +56,7 @@ jobs:
           ref: v2026.12.10  # SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors (7d59d64)
 
       - name: Set up Java
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v4
         with:
           distribution: temurin
           java-version: '17'
