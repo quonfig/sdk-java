@@ -64,8 +64,12 @@ public final class EvaluationMatch {
         true, value, ruleIndex, weightedValueIndex, reason, missingHashProperty);
   }
 
+  private static final EvaluationMatch NO_MATCH =
+      new EvaluationMatch(false, null, -1, -1, Reason.DEFAULT, null);
+
+  /** The (immutable, shared) no-match result. */
   static EvaluationMatch noMatch() {
-    return new EvaluationMatch(false, null, -1, -1, Reason.DEFAULT, null);
+    return NO_MATCH;
   }
 
   public boolean isMatch() {

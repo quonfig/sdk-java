@@ -2,7 +2,35 @@
 
 ## Unreleased
 
-Tests and tooling only; no library change (qfg-hcu43.5).
+### Performance (qfg-hcu43.5)
+
+Faster typed reads with far less garbage per call. No change to any value, reason, details,
+WARN or telemetry payload: the golden-v1 corpus pin is unchanged after every commit.
+
+- **Typed getters skip details they discard.** `getString`, `getBool`, `getLong`, ...,
+  `featureIsOn`, `get*OrThrow` and the log-level lookup no longer build a variant string,
+  metadata map or error message. `get*Details` and `evaluateDetails` are unchanged.
+- **Log-level filters.** `getLogLevel` / `shouldLog` (called by the logback and log4j2 filters
+  for every log statement) evaluate only the logger-name ancestors that exist as configs, found
+  through a per-install cache of keys. Levels are never cached.
+- **Work done once at install.** Criteria split their property name and derive their match data
+  (one-of lists, compiled regex, dates, semvers, ranges) when built; weighted variants are parsed
+  and decoded once instead of through Jackson on every evaluation. An invalid regex still
+  evaluates to false and never fails install.
+- **Smaller costs.** No per-criterion lambda, no lookup object, a shared no-match result, a
+  cheaper example-context dedup key, no evaluation stat built for log-level configs.
+- **Context merge without inner copies.** When a global or bound context is present, the merged
+  per-call context reuses the caller's named contexts (plain `HashMap` / `LinkedHashMap`) instead
+  of copying each one. Any other map type, and every read with a custom `WeightedValueResolver`,
+  still gets private copies, so lookups and resolver writes behave as before.
+- Bench (`./gradlew :core:bench`, OpenJDK 17 x86_64, context reused, telemetry off / default,
+  before -> after): log-level/d 2,104 / 2,528 -> 368 / 464 B per call; flag-targeted/default
+  1,800 / 2,192 -> 280 / 400 B per call; flag-static 688 / 952 -> 104 / 256 B per call.
+- **Allocation guard** (`ReadPathAllocationGuardTest`, Gradle task `allocationGuard`, run by
+  `test`): fails when a read-path case allocates more than its ceiling.
+
+### Tests and tooling
+
 
 - **Golden corpus replay** (`core/src/test/java/com/quonfig/sdk/corpus/GoldenCorpusReplayTest.java`):
   replays integration-test-data `corpus/golden-v1` (20,000 cases, 160,000 reads) through the public

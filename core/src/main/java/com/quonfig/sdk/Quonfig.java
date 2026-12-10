@@ -10,6 +10,7 @@ import com.quonfig.sdk.eval.ConfigType;
 import com.quonfig.sdk.eval.ContextSet;
 import com.quonfig.sdk.eval.EvaluationMatch;
 import com.quonfig.sdk.eval.Evaluator;
+import com.quonfig.sdk.eval.Murmur3WeightedValueResolver;
 import com.quonfig.sdk.eval.Resolver;
 import com.quonfig.sdk.eval.ResolverException;
 import com.quonfig.sdk.eval.Value;
@@ -45,6 +46,7 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -128,6 +130,13 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   private final Options options;
 
   /**
+   * True when the weighted-value resolver is the SDK's own, which only reads the context it is
+   * handed. Only then may a per-call merge share a caller's inner maps (see {@link #merge}): a
+   * custom resolver may write to the context, and those writes must stay in a private copy.
+   */
+  private final boolean shareContextMaps;
+
+  /**
    * Init outcome. Replaced (never mutated back) by a completed future when the client heals after a
    * total init failure (qfg-9p4i.4), so {@link #initFuture()} reflects the current state. Typed
    * getters gate on {@link #initialized} first, so a caller that holds the old failed future still
@@ -159,6 +168,15 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   private volatile String effectiveEnvironment;
 
   private volatile InMemoryConfigStore store;
+
+  /**
+   * For the log-level walk-up: per logger path, the config keys on its walk ({@code com.foo.Bar},
+   * {@code com.foo}, {@code com}, {@code ""}) that exist in {@link #store}. Tied to the store it
+   * was built from, so every install starts a new one. Holds keys only, never an evaluated level:
+   * rules can depend on context.
+   */
+  private volatile LoggerKeyCache loggerKeyCache;
+
   private volatile Evaluator evaluator;
   private volatile Resolver resolver;
   private volatile boolean closed;
@@ -301,6 +319,9 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
   public Quonfig(Options options) {
     this.options = Objects.requireNonNull(options, "options");
+    this.shareContextMaps =
+        options.weightedValueResolver() != null
+            && options.weightedValueResolver().getClass() == Murmur3WeightedValueResolver.class;
     if (options.onConfigUpdate() != null) {
       configUpdateListeners.add(options.onConfigUpdate());
     }
@@ -459,6 +480,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     Evaluator e = new Evaluator(s, options.weightedValueResolver());
     Resolver r = new Resolver(s, e, options.envLookup());
     this.store = s;
+    this.loggerKeyCache = null;
     this.evaluator = e;
     this.resolver = r;
     this.lastRefreshAt = Instant.now();
@@ -1841,7 +1863,14 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       // getBoolDetails, with the WARN saying featureIsOn returns false.
       d =
           evaluateTyped(
-              key, Boolean.FALSE, ctx, ValueType.BOOL, Boolean.class, false, FEATURE_IS_ON_OUTCOME);
+              key,
+              Boolean.FALSE,
+              ctx,
+              ValueType.BOOL,
+              Boolean.class,
+              false,
+              FEATURE_IS_ON_OUTCOME,
+              false);
     } catch (RuntimeException e) {
       warnReadFailure(
           key, "featureIsOn failed (" + e.getClass().getSimpleName() + ")", FEATURE_IS_ON_OUTCOME);
@@ -1883,8 +1912,8 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     Objects.requireNonNull(loggerPath, "loggerPath");
     Objects.requireNonNull(level, "level");
 
-    Optional<String> resolved = resolveLogLevelString(loggerPath, ctx);
-    return resolved.map(s -> compareLevel(s, level)).orElse(true);
+    String resolved = resolveLogLevelString(loggerPath, ctx);
+    return resolved == null || compareLevel(resolved, level);
   }
 
   /**
@@ -1902,36 +1931,111 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     if (!initialized) {
       return Optional.empty();
     }
-    return resolveLogLevelString(loggerPath, ctx).flatMap(LogLevel::fromString);
+    return LogLevel.fromString(resolveLogLevelString(loggerPath, ctx));
   }
 
-  private Optional<String> resolveLogLevelString(String loggerPath, ContextSet ctx) {
-    ContextSet loggerCtx =
-        new ContextSet()
-            .withNamedContext(QUONFIG_SDK_LOGGING_CONTEXT_NAME, Map.of("key", loggerPath));
-    ContextSet merged = merge(ctx, loggerCtx);
+  /** The resolved level string for {@code loggerPath}, or null for "no opinion". */
+  private String resolveLogLevelString(String loggerPath, ContextSet ctx) {
+    Map<String, Object> loggerValues = new LinkedHashMap<>(2);
+    loggerValues.put("key", loggerPath);
+    ContextSet loggerCtx = new ContextSet();
+    loggerCtx.data().put(QUONFIG_SDK_LOGGING_CONTEXT_NAME, loggerValues);
+    ContextSet merged = mergeContexts(ctx, loggerCtx);
 
     String configuredKey = options.loggerKey();
     if (configuredKey != null && !configuredKey.isEmpty()) {
       return lookupLogLevel(configuredKey, merged);
     }
 
-    String key = loggerPath;
-    while (true) {
-      Optional<String> resolved = lookupLogLevel(key, merged);
-      if (resolved.isPresent()) return resolved;
-      if (key.isEmpty()) return Optional.empty();
-      int dot = key.lastIndexOf('.');
-      key = dot < 0 ? "" : key.substring(0, dot);
+    InMemoryConfigStore s = store;
+    if (closed || !initialized || s == null) {
+      // Every lookup reports ERROR here, so the walk finds nothing (and logs nothing).
+      return null;
     }
+    // Only keys that exist can resolve: a missing key is ERROR / FLAG_NOT_FOUND with no telemetry
+    // and no WARN, so skipping it changes nothing but the cost.
+    for (String key : loggerKeyCache(s).existingKeys(loggerPath)) {
+      String resolved = lookupLogLevel(key, merged);
+      if (resolved != null) return resolved;
+    }
+    return null;
   }
 
-  private Optional<String> lookupLogLevel(String key, ContextSet merged) {
-    EvaluationDetails<String> d = getStringDetails(key, null, merged);
-    if (d.reason() == Reason.ERROR || d.value() == null) {
-      return Optional.empty();
+  /** The value of {@code key} read as getStringDetails would, or null on ERROR or no value. */
+  private String lookupLogLevel(String key, ContextSet merged) {
+    // getStringDetails' evaluation (same WARN text), value and reason only.
+    EvaluationDetails<String> d =
+        evaluateTyped(
+            key,
+            null,
+            merged,
+            ValueType.STRING,
+            String.class,
+            false,
+            CALLER_DEFAULT_OUTCOME,
+            false);
+    if (d.reason() == Reason.ERROR) return null;
+    return d.value();
+  }
+
+  /** Test seam: logger paths held by the current log-level key cache. */
+  int loggerKeyCacheSizeForTest() {
+    LoggerKeyCache c = loggerKeyCache;
+    return c == null ? 0 : c.sizeForTest();
+  }
+
+  private LoggerKeyCache loggerKeyCache(InMemoryConfigStore s) {
+    LoggerKeyCache c = loggerKeyCache;
+    if (c == null || c.store != s) {
+      c = new LoggerKeyCache(s);
+      loggerKeyCache = c;
     }
-    return Optional.of(d.value());
+    return c;
+  }
+
+  /** See {@link #loggerKeyCache}. */
+  static final class LoggerKeyCache {
+    /** Bound on cached logger paths; past it, walks are computed per call and not stored. */
+    static final int MAX_PATHS = 10_000;
+
+    private static final String[] NONE = new String[0];
+
+    final InMemoryConfigStore store;
+    private final ConcurrentHashMap<String, String[]> byPath = new ConcurrentHashMap<>();
+
+    LoggerKeyCache(InMemoryConfigStore store) {
+      this.store = store;
+    }
+
+    String[] existingKeys(String loggerPath) {
+      String[] keys = byPath.get(loggerPath);
+      if (keys != null) return keys;
+      keys = walk(loggerPath);
+      if (byPath.size() < MAX_PATHS) byPath.putIfAbsent(loggerPath, keys);
+      return keys;
+    }
+
+    /**
+     * {@code com.foo.Bar} -> {@code com.foo} -> {@code com} -> {@code ""}, keeping keys that exist.
+     */
+    private String[] walk(String loggerPath) {
+      List<String> found = null;
+      String key = loggerPath;
+      while (true) {
+        if (store.getConfig(key) != null) {
+          if (found == null) found = new ArrayList<>(2);
+          found.add(key);
+        }
+        if (key.isEmpty()) break;
+        int dot = key.lastIndexOf('.');
+        key = dot < 0 ? "" : key.substring(0, dot);
+      }
+      return found == null ? NONE : found.toArray(NONE);
+    }
+
+    int sizeForTest() {
+      return byPath.size();
+    }
   }
 
   private static boolean compareLevel(String resolvedLevel, Level desired) {
@@ -2329,11 +2433,11 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   // ---- typed getters (with context) ----
 
   public String getString(String key, String def, ContextSet ctx) {
-    return getStringDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.STRING, String.class);
   }
 
   public Boolean getBool(String key, Boolean def, ContextSet ctx) {
-    return getBoolDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.BOOL, Boolean.class);
   }
 
   /**
@@ -2355,23 +2459,24 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   }
 
   public Long getLong(String key, Long def, ContextSet ctx) {
-    return getLongDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.INT, Long.class);
   }
 
   public Double getDouble(String key, Double def, ContextSet ctx) {
-    return getDoubleDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.DOUBLE, Double.class);
   }
 
+  @SuppressWarnings("unchecked")
   public List<String> getStringList(String key, List<String> def, ContextSet ctx) {
-    return getStringListDetails(key, def, ctx).value();
+    return (List<String>) typedValue(key, def, ctx, ValueType.STRING_LIST, List.class);
   }
 
   public Duration getDuration(String key, Duration def, ContextSet ctx) {
-    return getDurationDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.DURATION, Duration.class);
   }
 
   public Object getJson(String key, Object def, ContextSet ctx) {
-    return getJsonDetails(key, def, ctx).value();
+    return typedValue(key, def, ctx, ValueType.JSON, Object.class);
   }
 
   // ---- detail variants ----
@@ -2504,7 +2609,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   public EvaluationDetails<Object> evaluateDetails(String key, ContextSet ctx) {
     EvaluationDetails<Object> d;
     try {
-      d = evaluateTyped(key, null, ctx, null, Object.class, false, DETAILS_ERROR_OUTCOME);
+      d = evaluateTyped(key, null, ctx, null, Object.class, false, DETAILS_ERROR_OUTCOME, true);
     } catch (RuntimeException e) {
       warnReadFailure(
           key, "evaluation failed (" + e.getClass().getSimpleName() + ")", DETAILS_ERROR_OUTCOME);
@@ -2634,12 +2739,38 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
   private <T> EvaluationDetails<T> typedDetails(
       String key, T def, ContextSet ctx, ValueType expectedType, Class<T> javaType) {
-    return evaluateTyped(key, def, ctx, expectedType, javaType, false, CALLER_DEFAULT_OUTCOME);
+    return evaluateTyped(
+        key, def, ctx, expectedType, javaType, false, CALLER_DEFAULT_OUTCOME, true);
+  }
+
+  /**
+   * The typed getters' read: the same evaluation (and telemetry, and WARNs) as {@link
+   * #typedDetails}, without building the variant, metadata or error message the caller would drop.
+   */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private <T> T typedValue(
+      String key, Object def, ContextSet ctx, ValueType expectedType, Class<?> javaType) {
+    return (T)
+        evaluateTyped(
+                key, def, ctx, expectedType, (Class) javaType, false, CALLER_DEFAULT_OUTCOME, false)
+            .value();
   }
 
   private <T> T typedOrThrow(
       String key, ContextSet ctx, ValueType expectedType, Class<T> javaType) {
-    return evaluateTyped(key, null, ctx, expectedType, javaType, true, null).value();
+    return evaluateTyped(key, null, ctx, expectedType, javaType, true, null, false).value();
+  }
+
+  /**
+   * Variant of a value-only result (see {@code full} on {@link #evaluateTyped}). Never handed to a
+   * caller: the typed getters return only the value, and featureIsOn and the log-level lookup read
+   * only value, reason and errorCode.
+   */
+  private static final String VALUE_ONLY_VARIANT = "default";
+
+  /** A value-only result: no variant, message or metadata (see {@code full} on evaluateTyped). */
+  private static <T> EvaluationDetails<T> valueOnly(T value, Reason reason, ErrorCode code) {
+    return new EvaluationDetails<>(value, reason, VALUE_ONLY_VARIANT, null, code, null, null);
   }
 
   /** The qf1 class from a reader message {@code "qf1 <class>: ..."}, else {@code null}. */
@@ -2675,7 +2806,9 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
    * {@link Reason#ERROR} details carrying {@code def}; with {@code raise} true (the {@code
    * get*OrThrow} family) every failure, and a missing value, throws instead. {@code failureOutcome}
    * is the read-failure WARN's account of what the caller gets back (unused when {@code raise} is
-   * true).
+   * true). With {@code full} false the result carries only value, reason and error code: no
+   * variant, error message or metadata (the typed getters, featureIsOn and the log-level lookup,
+   * which read nothing else). Evaluation, telemetry and WARNs are the same either way.
    */
   @SuppressWarnings("unchecked")
   private <T> EvaluationDetails<T> evaluateTyped(
@@ -2685,10 +2818,12 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       ValueType expectedType,
       Class<T> javaType,
       boolean raise,
-      String failureOutcome) {
+      String failureOutcome,
+      boolean full) {
     // Getters never block on init (design B.3): the constructor is the only gate.
     if (closed) {
       if (raise) throw new IllegalStateException(CLOSED_MESSAGE);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.GENERAL);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2702,6 +2837,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     // refresh()); a failed init future must not shadow it (qfg-9p4i.4).
     if (!initialized) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.PROVIDER_NOT_READY);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2711,11 +2847,14 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "Quonfig client is not ready: no config has loaded yet",
           baseMetadata(null, key, null, Reason.ERROR, -1, -1));
     }
-    ContextSet effective = merge(options.globalContext(), ctx);
+    ContextSet global = options.globalContext();
+    // With no context at all, the empty set is built only once the key is found.
+    ContextSet effective = global == null && ctx == null ? null : mergeContexts(global, ctx);
 
     ConfigRow cfg = store.getConfig(key);
     if (cfg == null) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.FLAG_NOT_FOUND);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2725,6 +2864,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "config \"" + key + "\" not found",
           baseMetadata(null, key, null, Reason.ERROR, -1, -1));
     }
+    if (effective == null) effective = new ContextSet();
 
     if (shapeCollector != null) shapeCollector.push(effective);
     if (exampleCollector != null) exampleCollector.push(effective);
@@ -2735,6 +2875,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           "config \"" + key + "\" is " + cfg.valueType() + ", caller expected " + expectedType;
       if (raise) throw new QuonfigTypeMismatchException(msg);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.TYPE_MISMATCH);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2755,6 +2896,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       }
       warnReadFailure(
           key, "evaluation failed (" + e.getClass().getSimpleName() + ")", failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.GENERAL);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2767,6 +2909,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
     if (!match.isMatch()) {
       if (raise) throw new QuonfigKeyNotFoundException(noValueMessage(key));
+      if (!full) return valueOnly(def, Reason.DEFAULT, null);
       return new EvaluationDetails<>(
           def,
           Reason.DEFAULT,
@@ -2783,14 +2926,17 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     } catch (ResolverException e) {
       if (raise) throw resolverFailure(key, e);
       warnReadFailure(key, e.getMessage(), failureOutcome);
+      ErrorCode code =
+          e.kind() == ResolverException.Kind.UNABLE_TO_COERCE
+              ? ErrorCode.PARSE_ERROR
+              : ErrorCode.GENERAL;
+      if (!full) return valueOnly(def, Reason.ERROR, code);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
           variantFor(Reason.ERROR, -1, -1),
           null,
-          e.kind() == ResolverException.Kind.UNABLE_TO_COERCE
-              ? ErrorCode.PARSE_ERROR
-              : ErrorCode.GENERAL,
+          code,
           "resolve failed for \"" + key + "\": " + e.getMessage(),
           metadataFor(cfg, Reason.ERROR, match.ruleIndex(), match.weightedValueIndex()));
     }
@@ -2815,6 +2961,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       String msg = "config \"" + key + "\" has a malformed " + expectedType + " value";
       if (raise) throw new QuonfigCoercionException(msg);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.PARSE_ERROR);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2827,6 +2974,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       String msg = "cannot return \"" + key + "\" as " + expectedType + ": " + e.getMessage();
       if (raise) throw new QuonfigTypeMismatchException(msg, e);
       warnReadFailure(key, msg, failureOutcome);
+      if (!full) return valueOnly(def, Reason.ERROR, ErrorCode.TYPE_MISMATCH);
       return new EvaluationDetails<>(
           def,
           Reason.ERROR,
@@ -2837,7 +2985,8 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
           metadataFor(cfg, Reason.ERROR, match.ruleIndex(), match.weightedValueIndex()));
     }
 
-    if (summaryCollector != null) {
+    // The collector drops LOG_LEVEL stats; skip building one.
+    if (summaryCollector != null && cfg.type() != ConfigType.LOG_LEVEL) {
       // A secret is redacted whatever its stored confidential flag says, hashed over the stored
       // ciphertext (qf1 spec 13.5), never the plaintext.
       Value stored = match.value();
@@ -2863,11 +3012,30 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
               reasonNumber(r)));
     }
 
+    if (!full) {
+      warnMissingHashProperty(cfg, match);
+      return valueOnly(typed, r, null);
+    }
     Integer variantIndex = r == Reason.SPLIT ? match.weightedValueIndex() : null;
     Map<String, Object> metadata =
         metadataFor(cfg, r, match.ruleIndex(), match.weightedValueIndex());
     if (match.missingHashProperty() != null) {
       metadata.put("hashPropertyMissing", true);
+    }
+    warnMissingHashProperty(cfg, match);
+    return new EvaluationDetails<>(
+        typed,
+        r,
+        variantFor(r, match.ruleIndex(), match.weightedValueIndex()),
+        variantIndex,
+        null,
+        null,
+        metadata);
+  }
+
+  /** WARN once per config key when a weighted rollout hashed on a missing property. */
+  private void warnMissingHashProperty(ConfigRow cfg, EvaluationMatch match) {
+    if (match.missingHashProperty() != null) {
       if (warnedMissingHashProperty.add(cfg.key())) {
         options
             .logger()
@@ -2878,14 +3046,6 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
                 match.missingHashProperty());
       }
     }
-    return new EvaluationDetails<>(
-        typed,
-        r,
-        variantFor(r, match.ruleIndex(), match.weightedValueIndex()),
-        variantIndex,
-        null,
-        null,
-        metadata);
   }
 
   /** Outcome text for a read with no caller default that reports {@link Reason#ERROR}. */
@@ -3118,17 +3278,47 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
   /** Per-call merge — bound + per-call. Per-call wins on key collision. */
   static ContextSet merge(ContextSet base, ContextSet overlay) {
+    return merge(base, overlay, false);
+  }
+
+  /** {@link #merge(ContextSet, ContextSet)} for this client (see {@link #shareContextMaps}). */
+  ContextSet mergeContexts(ContextSet base, ContextSet overlay) {
+    return merge(base, overlay, shareContextMaps);
+  }
+
+  /**
+   * Per-call merge. A named context in {@code overlay} replaces the whole named context of the same
+   * name in {@code base}. The result is a new ContextSet; each inner map is a private LinkedHashMap
+   * copy, except that with {@code share} an inner map that is exactly a HashMap or LinkedHashMap is
+   * used as is. Nothing in the SDK writes to a merged context, and a copy of such a map answers
+   * every lookup and iterates in the same order as the map itself, so sharing it is not observable;
+   * any other Map (say, a case-insensitive TreeMap put straight into {@link ContextSet#data()}) is
+   * still copied, so lookups keep the copy's rules. A null inner map still throws.
+   */
+  static ContextSet merge(ContextSet base, ContextSet overlay, boolean share) {
     if (base == null && overlay == null) return new ContextSet();
     if (base == null) return overlay;
     if (overlay == null) return base;
     ContextSet out = new ContextSet();
+    Map<String, Map<String, Object>> d = out.data();
     for (Map.Entry<String, Map<String, Object>> e : base.data().entrySet()) {
-      out.withNamedContext(e.getKey(), e.getValue());
+      putNamed(d, e.getKey(), e.getValue(), share);
     }
     for (Map.Entry<String, Map<String, Object>> e : overlay.data().entrySet()) {
-      out.withNamedContext(e.getKey(), e.getValue());
+      putNamed(d, e.getKey(), e.getValue(), share);
     }
     return out;
+  }
+
+  private static void putNamed(
+      Map<String, Map<String, Object>> d, String name, Map<String, Object> values, boolean share) {
+    if (share
+        && values != null
+        && (values.getClass() == LinkedHashMap.class || values.getClass() == HashMap.class)) {
+      d.put(name, values);
+    } else {
+      d.put(name, new LinkedHashMap<>(values));
+    }
   }
 
   /** Read-only in-memory ConfigStore backed by a map of key → ConfigRow. */

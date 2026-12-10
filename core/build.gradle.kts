@@ -27,6 +27,21 @@ tasks.named<ProcessResources>("processResources") {
 // Gradle project version so the expectation is never a copy of a literal.
 tasks.named<Test>("test") {
     systemProperty("quonfig.expectedSdkVersion", project.version.toString())
+    exclude("**/ReadPathAllocationGuardTest*")
+    dependsOn("allocationGuard")
+}
+
+// Read-path allocation guard (qfg-hcu43.5), run by `test`. Its own JVM with escape analysis
+// off: the bytes it counts are then every allocation the read path makes, the same on every
+// run, rather than what one JIT compile happened to scalar-replace.
+tasks.register<Test>("allocationGuard") {
+    description = "Fails when a read-path case allocates more than its ceiling."
+    group = "verification"
+    val test = project.extensions.getByType<SourceSetContainer>()["test"]
+    testClassesDirs = test.output.classesDirs
+    classpath = test.runtimeClasspath
+    include("**/ReadPathAllocationGuardTest*")
+    jvmArgs("-XX:-DoEscapeAnalysis")
 }
 
 // Runner for the canonical benchmark workload in integration-test-data bench/ (qfg-hcu43.5).

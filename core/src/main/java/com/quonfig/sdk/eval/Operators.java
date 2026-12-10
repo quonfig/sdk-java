@@ -64,6 +64,8 @@ public final class Operators {
       SegmentResolver segmentResolver) {
     Value matchValue = criterion.valueToMatch();
     String op = criterion.operator();
+    // Derived from matchValue when the criterion was built; NOT_DERIVED means compute it here.
+    Object derived = criterion.matchData;
 
     switch (op) {
       case NOT_SET:
@@ -76,7 +78,7 @@ public final class Operators {
       case PROP_IS_NOT_ONE_OF:
         {
           if (contextExists && matchValue != null) {
-            List<String> matchStrings = stringListOf(matchValue);
+            List<String> matchStrings = matchStrings(derived, matchValue);
             if (matchStrings != null) {
               List<String> contextStrings = toStringList(contextValue);
               boolean matchFound = false;
@@ -96,7 +98,7 @@ public final class Operators {
       case PROP_DOES_NOT_START_WITH_ONE_OF:
         {
           if (contextExists && matchValue != null) {
-            List<String> matchStrings = stringListOf(matchValue);
+            List<String> matchStrings = matchStrings(derived, matchValue);
             if (matchStrings != null) {
               String cv = toStringOrEmpty(contextValue);
               boolean matchFound = anyMatch(matchStrings, cv, MatchKind.STARTS);
@@ -110,7 +112,7 @@ public final class Operators {
       case PROP_DOES_NOT_END_WITH_ONE_OF:
         {
           if (contextExists && matchValue != null) {
-            List<String> matchStrings = stringListOf(matchValue);
+            List<String> matchStrings = matchStrings(derived, matchValue);
             if (matchStrings != null) {
               String cv = toStringOrEmpty(contextValue);
               boolean matchFound = anyMatch(matchStrings, cv, MatchKind.ENDS);
@@ -124,7 +126,7 @@ public final class Operators {
       case PROP_DOES_NOT_CONTAIN_ONE_OF:
         {
           if (contextExists && matchValue != null) {
-            List<String> matchStrings = stringListOf(matchValue);
+            List<String> matchStrings = matchStrings(derived, matchValue);
             if (matchStrings != null) {
               String cv = toStringOrEmpty(contextValue);
               boolean matchFound = anyMatch(matchStrings, cv, MatchKind.CONTAINS);
@@ -141,8 +143,12 @@ public final class Operators {
               && matchValue != null
               && contextValue instanceof String
               && matchValue.value() instanceof String) {
+            if (derived == Criterion.INVALID_PATTERN) return false;
             try {
-              Pattern p = Pattern.compile((String) matchValue.value());
+              Pattern p =
+                  derived instanceof Pattern
+                      ? (Pattern) derived
+                      : Pattern.compile((String) matchValue.value());
               boolean matched = p.matcher((String) contextValue).find();
               return matched == op.equals(PROP_MATCHES);
             } catch (PatternSyntaxException e) {
@@ -165,7 +171,8 @@ public final class Operators {
       case IN_INT_RANGE:
         {
           if (contextExists && matchValue != null) {
-            long[] range = extractIntRange(matchValue);
+            long[] range =
+                derived instanceof long[] ? (long[]) derived : extractIntRange(matchValue);
             Double n = toDouble(contextValue);
             if (n != null) {
               return n >= range[0] && n < range[1];
@@ -184,7 +191,7 @@ public final class Operators {
               && isNumber(contextValue)
               && isNumber(matchValue.value())) {
             Double a = toDouble(contextValue);
-            Double b = toDouble(matchValue.value());
+            Double b = derived instanceof Double ? (Double) derived : toDouble(matchValue.value());
             if (a != null && b != null) {
               int cmp = Double.compare(a, b);
               switch (op) {
@@ -209,7 +216,10 @@ public final class Operators {
         {
           if (contextExists && matchValue != null) {
             Long ctxMillis = dateToMillis(contextValue);
-            Long matchMillis = dateToMillis(matchValue.value());
+            Long matchMillis =
+                derived == Criterion.NOT_DERIVED
+                    ? dateToMillis(matchValue.value())
+                    : (Long) derived;
             if (ctxMillis != null && matchMillis != null) {
               return op.equals(PROP_BEFORE) ? ctxMillis < matchMillis : ctxMillis > matchMillis;
             }
@@ -226,7 +236,10 @@ public final class Operators {
               && contextValue instanceof String
               && matchValue.value() instanceof String) {
             SemanticVersion ctx = SemanticVersion.parseQuietly((String) contextValue);
-            SemanticVersion mv = SemanticVersion.parseQuietly((String) matchValue.value());
+            SemanticVersion mv =
+                derived == Criterion.NOT_DERIVED
+                    ? SemanticVersion.parseQuietly((String) matchValue.value())
+                    : (SemanticVersion) derived;
             if (ctx != null && mv != null) {
               int cmp = ctx.compareTo(mv);
               switch (op) {
@@ -257,7 +270,8 @@ public final class Operators {
       case NOT_IN_SEG:
         {
           if (matchValue != null && segmentResolver != null) {
-            String segKey = toStringOrEmpty(matchValue.value());
+            String segKey =
+                derived instanceof String ? (String) derived : toStringOrEmpty(matchValue.value());
             SegmentResolver.Result r = segmentResolver.resolve(segKey);
             if (!r.found()) {
               return op.equals(NOT_IN_SEG);
@@ -297,7 +311,12 @@ public final class Operators {
     return false;
   }
 
-  private static List<String> stringListOf(Value v) {
+  @SuppressWarnings("unchecked")
+  private static List<String> matchStrings(Object derived, Value matchValue) {
+    return derived == Criterion.NOT_DERIVED ? stringListOf(matchValue) : (List<String>) derived;
+  }
+
+  static List<String> stringListOf(Value v) {
     Object raw = v.value();
     if (raw instanceof List<?>) {
       List<?> list = (List<?>) raw;

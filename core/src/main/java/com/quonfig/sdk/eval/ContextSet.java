@@ -25,9 +25,7 @@ public final class ContextSet {
   public Lookup getContextValue(String propertyName) {
     if (propertyName == null) return Lookup.absent();
 
-    if ("prefab.current-time".equals(propertyName)
-        || "quonfig.current-time".equals(propertyName)
-        || "reforge.current-time".equals(propertyName)) {
+    if (isCurrentTimeProperty(propertyName)) {
       return Lookup.present(System.currentTimeMillis());
     }
 
@@ -47,6 +45,28 @@ public final class ContextSet {
     if (nc == null) return Lookup.absent();
     if (!nc.containsKey(key)) return Lookup.absent();
     return Lookup.present(nc.get(key));
+  }
+
+  static boolean isCurrentTimeProperty(String propertyName) {
+    return "prefab.current-time".equals(propertyName)
+        || "quonfig.current-time".equals(propertyName)
+        || "reforge.current-time".equals(propertyName);
+  }
+
+  /** Returned by {@link #valueOrAbsent} when the property does not exist. */
+  static final Object ABSENT = new Object();
+
+  /**
+   * {@link #getContextValue} for a property already split at its first dot ({@link Criterion} does
+   * that once), without the {@link Lookup}: the value, or {@link #ABSENT}. Not for the current-time
+   * properties, which the caller handles.
+   */
+  Object valueOrAbsent(String contextName, String key) {
+    Map<String, Object> nc = data.get(contextName);
+    if (nc == null) return ABSENT;
+    Object v = nc.get(key);
+    if (v == null && !nc.containsKey(key)) return ABSENT;
+    return v;
   }
 
   /** Result of a context lookup: did the path exist, and what was the value? */

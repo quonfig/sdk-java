@@ -22,6 +22,13 @@ public final class Value {
   private final boolean confidential;
   private final String decryptWith;
 
+  /**
+   * Derived from {@link #value()} on first use by {@link Murmur3WeightedValueResolver} (the parsed
+   * weighted-values plan), so it is not re-derived on every evaluation (qfg-hcu43.5). Not part of
+   * equality.
+   */
+  volatile Object derived;
+
   public Value(ValueType type, Object value) {
     this(type, value, false, null);
   }
