@@ -10,9 +10,6 @@ WARN or telemetry payload: the golden-v1 corpus pin is unchanged after every com
 - **Typed getters skip details they discard.** `getString`, `getBool`, `getLong`, ...,
   `featureIsOn`, `get*OrThrow` and the log-level lookup no longer build a variant string,
   metadata map or error message. `get*Details` and `evaluateDetails` are unchanged.
-- **Layered context.** The global, bound and per-call contexts are read in place instead of
-  being copied into a merged context on every call. A per-call named context still replaces the
-  whole global one of the same name. New public method `ContextSet.layered(base, overlay)`.
 - **Log-level filters.** `getLogLevel` / `shouldLog` (called by the logback and log4j2 filters
   for every log statement) evaluate only the logger-name ancestors that exist as configs, found
   through a per-install cache of keys. Levels are never cached.
@@ -22,9 +19,13 @@ WARN or telemetry payload: the golden-v1 corpus pin is unchanged after every com
   evaluates to false and never fails install.
 - **Smaller costs.** No per-criterion lambda, no lookup object, a shared no-match result, a
   cheaper example-context dedup key, no evaluation stat built for log-level configs.
-- Bench (`./gradlew :core:bench`, OpenJDK 22 arm64, context reused, telemetry off / default):
-  log-level/d 2,000 / 2,376 -> 136 / 384 B per call; flag-targeted/default 1,712 / 2,072 ->
-  208 / 312 B per call.
+- **Context merge without inner copies.** When a global or bound context is present, the merged
+  per-call context reuses the caller's named contexts (plain `HashMap` / `LinkedHashMap`) instead
+  of copying each one. Any other map type, and every read with a custom `WeightedValueResolver`,
+  still gets private copies, so lookups and resolver writes behave as before.
+- Bench (`./gradlew :core:bench`, OpenJDK 17 x86_64, context reused, telemetry off / default,
+  before -> after): log-level/d 2,104 / 2,528 -> 368 / 464 B per call; flag-targeted/default
+  1,800 / 2,192 -> 280 / 400 B per call; flag-static 688 / 952 -> 104 / 256 B per call.
 - **Allocation guard** (`ReadPathAllocationGuardTest`, Gradle task `allocationGuard`, run by
   `test`): fails when a read-path case allocates more than its ceiling.
 

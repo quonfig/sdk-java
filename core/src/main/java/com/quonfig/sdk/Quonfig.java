@@ -10,6 +10,7 @@ import com.quonfig.sdk.eval.ConfigType;
 import com.quonfig.sdk.eval.ContextSet;
 import com.quonfig.sdk.eval.EvaluationMatch;
 import com.quonfig.sdk.eval.Evaluator;
+import com.quonfig.sdk.eval.Murmur3WeightedValueResolver;
 import com.quonfig.sdk.eval.Resolver;
 import com.quonfig.sdk.eval.ResolverException;
 import com.quonfig.sdk.eval.Value;
@@ -45,6 +46,7 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -126,6 +128,13 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
   static final String QUONFIG_SDK_LOGGING_CONTEXT_NAME = "quonfig-sdk-logging";
 
   private final Options options;
+
+  /**
+   * True when the weighted-value resolver is the SDK's own, which only reads the context it is
+   * handed. Only then may a per-call merge share a caller's inner maps (see {@link #merge}): a
+   * custom resolver may write to the context, and those writes must stay in a private copy.
+   */
+  private final boolean shareContextMaps;
 
   /**
    * Init outcome. Replaced (never mutated back) by a completed future when the client heals after a
@@ -310,6 +319,9 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
 
   public Quonfig(Options options) {
     this.options = Objects.requireNonNull(options, "options");
+    this.shareContextMaps =
+        options.weightedValueResolver() != null
+            && options.weightedValueResolver().getClass() == Murmur3WeightedValueResolver.class;
     if (options.onConfigUpdate() != null) {
       configUpdateListeners.add(options.onConfigUpdate());
     }
@@ -1928,7 +1940,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     loggerValues.put("key", loggerPath);
     ContextSet loggerCtx = new ContextSet();
     loggerCtx.data().put(QUONFIG_SDK_LOGGING_CONTEXT_NAME, loggerValues);
-    ContextSet merged = merge(ctx, loggerCtx);
+    ContextSet merged = mergeContexts(ctx, loggerCtx);
 
     String configuredKey = options.loggerKey();
     if (configuredKey != null && !configuredKey.isEmpty()) {
@@ -2837,7 +2849,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     }
     ContextSet global = options.globalContext();
     // With no context at all, the empty set is built only once the key is found.
-    ContextSet effective = global == null && ctx == null ? null : merge(global, ctx);
+    ContextSet effective = global == null && ctx == null ? null : mergeContexts(global, ctx);
 
     ConfigRow cfg = store.getConfig(key);
     if (cfg == null) {
@@ -3264,14 +3276,49 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     }
   }
 
-  /**
-   * Per-call merge — global + bound + per-call. A named context in {@code overlay} replaces the
-   * whole named context of the same name in {@code base}. A layered view: nothing is copied (see
-   * {@link ContextSet#layered}).
-   */
+  /** Per-call merge — bound + per-call. Per-call wins on key collision. */
   static ContextSet merge(ContextSet base, ContextSet overlay) {
+    return merge(base, overlay, false);
+  }
+
+  /** {@link #merge(ContextSet, ContextSet)} for this client (see {@link #shareContextMaps}). */
+  ContextSet mergeContexts(ContextSet base, ContextSet overlay) {
+    return merge(base, overlay, shareContextMaps);
+  }
+
+  /**
+   * Per-call merge. A named context in {@code overlay} replaces the whole named context of the same
+   * name in {@code base}. The result is a new ContextSet; each inner map is a private LinkedHashMap
+   * copy, except that with {@code share} an inner map that is exactly a HashMap or LinkedHashMap is
+   * used as is. Nothing in the SDK writes to a merged context, and a copy of such a map answers
+   * every lookup and iterates in the same order as the map itself, so sharing it is not observable;
+   * any other Map (say, a case-insensitive TreeMap put straight into {@link ContextSet#data()}) is
+   * still copied, so lookups keep the copy's rules. A null inner map still throws.
+   */
+  static ContextSet merge(ContextSet base, ContextSet overlay, boolean share) {
     if (base == null && overlay == null) return new ContextSet();
-    return ContextSet.layered(base, overlay);
+    if (base == null) return overlay;
+    if (overlay == null) return base;
+    ContextSet out = new ContextSet();
+    Map<String, Map<String, Object>> d = out.data();
+    for (Map.Entry<String, Map<String, Object>> e : base.data().entrySet()) {
+      putNamed(d, e.getKey(), e.getValue(), share);
+    }
+    for (Map.Entry<String, Map<String, Object>> e : overlay.data().entrySet()) {
+      putNamed(d, e.getKey(), e.getValue(), share);
+    }
+    return out;
+  }
+
+  private static void putNamed(
+      Map<String, Map<String, Object>> d, String name, Map<String, Object> values, boolean share) {
+    if (share
+        && values != null
+        && (values.getClass() == LinkedHashMap.class || values.getClass() == HashMap.class)) {
+      d.put(name, values);
+    } else {
+      d.put(name, new LinkedHashMap<>(values));
+    }
   }
 
   /** Read-only in-memory ConfigStore backed by a map of key → ConfigRow. */

@@ -68,12 +68,12 @@ class ExampleContextFastKeyDifferentialTest {
       case 7: // five ids: grows the sort array past its first size
         for (int i = 0; i < 5; i++) c.withNamedContext("c" + i, props("key", "k" + r.nextInt(4)));
         break;
-      case 8: // a layered view over the global context, as the client builds per call
+      case 8: // the global context merged under a per-call one, as the client builds per call
         c.withNamedContext("user", props("key", "lu" + r.nextInt(8)));
-        return ContextSet.layered(global, c);
+        return merged(global, c);
       case 9: // a per-call context that replaces the global one of the same name
         c.withNamedContext("app", props("key", "override"));
-        return ContextSet.layered(global, c);
+        return merged(global, c);
       case 10: // ids with the separator and unicode
         c.withNamedContext("user", props("key", "a|b"));
         c.withNamedContext("team", props("key", "é" + r.nextInt(2)));
@@ -82,6 +82,18 @@ class ExampleContextFastKeyDifferentialTest {
         break;
     }
     return c;
+  }
+
+  /** The client's per-call merge: base's named contexts, then overlay's, each copied. */
+  private static ContextSet merged(ContextSet base, ContextSet overlay) {
+    ContextSet out = new ContextSet();
+    for (Map.Entry<String, Map<String, Object>> e : base.data().entrySet()) {
+      out.withNamedContext(e.getKey(), e.getValue());
+    }
+    for (Map.Entry<String, Map<String, Object>> e : overlay.data().entrySet()) {
+      out.withNamedContext(e.getKey(), e.getValue());
+    }
+    return out;
   }
 
   private static List<byte[]> run(boolean fast, long seed, ExampleContextCollector[] out)

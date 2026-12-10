@@ -30,7 +30,7 @@ public final class BoundQuonfig {
   }
 
   public String getString(String key, String def, ContextSet ctx) {
-    return client.getString(key, def, Quonfig.merge(bound, ctx));
+    return client.getString(key, def, client.mergeContexts(bound, ctx));
   }
 
   public Boolean getBool(String key, Boolean def) {
@@ -38,7 +38,7 @@ public final class BoundQuonfig {
   }
 
   public Boolean getBool(String key, Boolean def, ContextSet ctx) {
-    return client.getBool(key, def, Quonfig.merge(bound, ctx));
+    return client.getBool(key, def, client.mergeContexts(bound, ctx));
   }
 
   /**
@@ -81,7 +81,7 @@ public final class BoundQuonfig {
   }
 
   public Long getLong(String key, Long def, ContextSet ctx) {
-    return client.getLong(key, def, Quonfig.merge(bound, ctx));
+    return client.getLong(key, def, client.mergeContexts(bound, ctx));
   }
 
   public Double getDouble(String key, Double def) {
@@ -89,7 +89,7 @@ public final class BoundQuonfig {
   }
 
   public Double getDouble(String key, Double def, ContextSet ctx) {
-    return client.getDouble(key, def, Quonfig.merge(bound, ctx));
+    return client.getDouble(key, def, client.mergeContexts(bound, ctx));
   }
 
   public List<String> getStringList(String key, List<String> def) {
@@ -97,7 +97,7 @@ public final class BoundQuonfig {
   }
 
   public List<String> getStringList(String key, List<String> def, ContextSet ctx) {
-    return client.getStringList(key, def, Quonfig.merge(bound, ctx));
+    return client.getStringList(key, def, client.mergeContexts(bound, ctx));
   }
 
   public Duration getDuration(String key, Duration def) {
@@ -105,7 +105,7 @@ public final class BoundQuonfig {
   }
 
   public Duration getDuration(String key, Duration def, ContextSet ctx) {
-    return client.getDuration(key, def, Quonfig.merge(bound, ctx));
+    return client.getDuration(key, def, client.mergeContexts(bound, ctx));
   }
 
   public Object getJson(String key, Object def) {
@@ -113,7 +113,7 @@ public final class BoundQuonfig {
   }
 
   public Object getJson(String key, Object def, ContextSet ctx) {
-    return client.getJson(key, def, Quonfig.merge(bound, ctx));
+    return client.getJson(key, def, client.mergeContexts(bound, ctx));
   }
 
   public EvaluationDetails<String> getStringDetails(String key, String def) {
@@ -173,7 +173,7 @@ public final class BoundQuonfig {
    * ctx}.
    */
   public EvaluationDetails<Object> evaluateDetails(String key, ContextSet ctx) {
-    return client.evaluateDetails(key, Quonfig.merge(bound, ctx));
+    return client.evaluateDetails(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -183,7 +183,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public String getStringOrThrow(String key, ContextSet ctx) {
-    return client.getStringOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getStringOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -193,7 +193,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public Boolean getBoolOrThrow(String key, ContextSet ctx) {
-    return client.getBoolOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getBoolOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -203,7 +203,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public Long getLongOrThrow(String key, ContextSet ctx) {
-    return client.getLongOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getLongOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -213,7 +213,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public Double getDoubleOrThrow(String key, ContextSet ctx) {
-    return client.getDoubleOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getDoubleOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -223,7 +223,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public List<String> getStringListOrThrow(String key, ContextSet ctx) {
-    return client.getStringListOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getStringListOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -233,7 +233,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public Duration getDurationOrThrow(String key, ContextSet ctx) {
-    return client.getDurationOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getDurationOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   /** See {@link Quonfig#getStringOrThrow(String)} — evaluated with the bound context. */
@@ -243,7 +243,7 @@ public final class BoundQuonfig {
 
   /** See {@link Quonfig#getStringOrThrow(String)} — bound context merged with {@code ctx}. */
   public Object getJsonOrThrow(String key, ContextSet ctx) {
-    return client.getJsonOrThrow(key, Quonfig.merge(bound, ctx));
+    return client.getJsonOrThrow(key, client.mergeContexts(bound, ctx));
   }
 
   public boolean featureIsOn(String key) {
@@ -256,6 +256,6 @@ public final class BoundQuonfig {
   }
 
   public boolean shouldLog(String loggerPath, Level level, ContextSet ctx) {
-    return client.shouldLog(loggerPath, level, Quonfig.merge(bound, ctx));
+    return client.shouldLog(loggerPath, level, client.mergeContexts(bound, ctx));
   }
 }

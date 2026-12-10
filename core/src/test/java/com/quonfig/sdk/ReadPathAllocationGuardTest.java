@@ -53,11 +53,11 @@ class ReadPathAllocationGuardTest {
   private static final Map<String, long[]> CEILINGS = new LinkedHashMap<>();
 
   static {
-    CEILINGS.put("log-level/a", new long[] {256, 776});
-    CEILINGS.put("log-level/b", new long[] {360, 880});
-    CEILINGS.put("log-level/c", new long[] {504, 1024});
-    CEILINGS.put("log-level/d", new long[] {512, 1032});
-    CEILINGS.put("log-level/d details", new long[] {1360, 1880});
+    CEILINGS.put("log-level/a", new long[] {592, 792});
+    CEILINGS.put("log-level/b", new long[] {704, 904});
+    CEILINGS.put("log-level/c", new long[] {840, 1040});
+    CEILINGS.put("log-level/d", new long[] {856, 1056});
+    CEILINGS.put("log-level/d details", new long[] {1704, 1904});
     CEILINGS.put("flag-targeted/listed", new long[] {264, 512});
     CEILINGS.put("flag-targeted/segment", new long[] {560, 816});
     CEILINGS.put("flag-targeted/rollout-in", new long[] {1000, 1256});
