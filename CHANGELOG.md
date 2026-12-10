@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.5.1 - 2026-12-10
+
+Performance patch: typed reads and the logback/log4j2 log-level filters allocate several times
+less and run faster. No behaviour change and no public API change.
 
 ### Performance (qfg-hcu43.5)
 
@@ -30,7 +33,6 @@ WARN or telemetry payload: the golden-v1 corpus pin is unchanged after every com
   `test`): fails when a read-path case allocates more than its ceiling.
 
 ### Tests and tooling
-
 
 - **Golden corpus replay** (`core/src/test/java/com/quonfig/sdk/corpus/GoldenCorpusReplayTest.java`):
   replays integration-test-data `corpus/golden-v1` (20,000 cases, 160,000 reads) through the public
