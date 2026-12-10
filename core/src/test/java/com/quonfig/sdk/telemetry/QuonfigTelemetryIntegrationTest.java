@@ -136,7 +136,7 @@ class QuonfigTelemetryIntegrationTest {
 
   @Test
   void confidentialPlaintextNeverAppearsInPayload() throws Exception {
-    // A plain confidential string config: confidential=true, no decryptWith. The Resolver
+    // A plain confidential string config: confidential=true. The Resolver
     // returns the value as-is, but Resolver.reportableValueFor() returns "*****<5-hex>" and
     // the summary collector wires that into the wire payload instead of the plaintext.
     writeConfig(
@@ -191,59 +191,6 @@ class QuonfigTelemetryIntegrationTest {
     String wire = sender.sent.toString();
     assertFalse(wire.contains("weighted-plaintext"), "plaintext leaked: " + wire);
     assertTrue(wire.contains("*****"), "expected redacted prefix in payload: " + wire);
-  }
-
-  @Test
-  void decryptWithWeightedVariantFailsAndNeverReachesTelemetry() throws Exception {
-    // qf1 spec 13.3 R1: a value (here a weighted variant) that still carries decryptWith is no
-    // longer decrypted, even with a valid old key, and is never returned as a value.
-    // A throwaway 256-bit key built at runtime (bytes 0x00..0x1f); never a literal.
-    byte[] keyBytes = new byte[32];
-    for (int i = 0; i < keyBytes.length; i++) keyBytes[i] = (byte) i;
-    String keyHex = java.util.HexFormat.of().formatHex(keyBytes);
-    byte[] iv = new byte[12];
-    for (int i = 0; i < iv.length; i++) iv[i] = (byte) (i + 1);
-    javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-    cipher.init(
-        javax.crypto.Cipher.ENCRYPT_MODE,
-        new javax.crypto.spec.SecretKeySpec(java.util.HexFormat.of().parseHex(keyHex), "AES"),
-        new javax.crypto.spec.GCMParameterSpec(128, iv));
-    byte[] out =
-        cipher.doFinal("decrypted-variant".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    java.util.HexFormat hex = java.util.HexFormat.of();
-    String ciphertext =
-        hex.formatHex(java.util.Arrays.copyOfRange(out, 0, out.length - 16))
-            + "--"
-            + hex.formatHex(iv)
-            + "--"
-            + hex.formatHex(java.util.Arrays.copyOfRange(out, out.length - 16, out.length));
-
-    writeConfig(
-        "configs",
-        "variant.key",
-        "{\"id\":\"cfg-variant-key\",\"key\":\"variant.key\",\"type\":\"config\","
-            + "\"valueType\":\"string\",\"default\":{\"rules\":[{\"criteria\":[],"
-            + "\"value\":{\"type\":\"string\",\"value\":\""
-            + keyHex
-            + "\"}}]}}");
-    writeConfig(
-        "configs",
-        "weighted-encrypted",
-        weightedConfig(
-            "weighted-encrypted",
-            "{\"type\":\"string\",\"value\":\""
-                + ciphertext
-                + "\",\"confidential\":true,\"decryptWith\":\"variant.key\"}"));
-
-    CapturingSender sender = new CapturingSender();
-    try (Quonfig q = newClient(sender)) {
-      assertEquals("fallback", q.getString("weighted-encrypted", "fallback"));
-      q.flush();
-    }
-
-    String wire = sender.sent.toString();
-    assertFalse(wire.contains("decrypted-variant"), "decrypted plaintext leaked: " + wire);
-    assertFalse(wire.contains(ciphertext), "ciphertext sent: " + wire);
   }
 
   @Test

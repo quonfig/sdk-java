@@ -322,7 +322,7 @@ class Qf1RefusalTest {
             ResolverException.class,
             () ->
                 r.resolve(
-                    new Value(ValueType.STRING, positive(0).get("ciphertext").asText(), true, null),
+                    new Value(ValueType.STRING, positive(0).get("ciphertext").asText(), true),
                     cfg,
                     "",
                     new ContextSet()));

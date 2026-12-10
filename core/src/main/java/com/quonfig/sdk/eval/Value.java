@@ -20,7 +20,6 @@ public final class Value {
   private final ValueType type;
   private final Object value;
   private final boolean confidential;
-  private final String decryptWith;
 
   /**
    * Derived from {@link #value()} on first use by {@link Murmur3WeightedValueResolver} (the parsed
@@ -30,14 +29,13 @@ public final class Value {
   volatile Object derived;
 
   public Value(ValueType type, Object value) {
-    this(type, value, false, null);
+    this(type, value, false);
   }
 
-  public Value(ValueType type, Object value, boolean confidential, String decryptWith) {
+  public Value(ValueType type, Object value, boolean confidential) {
     this.type = Objects.requireNonNull(type, "type");
     this.value = value;
     this.confidential = confidential;
-    this.decryptWith = decryptWith;
   }
 
   public ValueType type() {
@@ -52,10 +50,6 @@ public final class Value {
     return confidential;
   }
 
-  public String decryptWith() {
-    return decryptWith;
-  }
-
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;
@@ -63,13 +57,12 @@ public final class Value {
     Value that = (Value) o;
     return confidential == that.confidential
         && type == that.type
-        && Objects.equals(value, that.value)
-        && Objects.equals(decryptWith, that.decryptWith);
+        && Objects.equals(value, that.value);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(type, value, confidential, decryptWith);
+    return Objects.hash(type, value, confidential);
   }
 
   @Override

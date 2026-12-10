@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The one typed decoder for a {@code {type, value, confidential?, decryptWith?}} value blob. Used
- * for top-level rule values by {@link com.quonfig.sdk.DatadirLoader} and for weighted rollout
- * variants by {@link Murmur3WeightedValueResolver}, so a variant keeps its json, duration,
+ * The one typed decoder for a {@code {type, value, confidential?}} value blob. Any other field is
+ * ignored. Used for top-level rule values by {@link com.quonfig.sdk.DatadirLoader} and for weighted
+ * rollout variants by {@link Murmur3WeightedValueResolver}, so a variant keeps its json, duration,
  * log_level or provided type exactly like a top-level value (qfg-lrlh; sdk-go parses both through
  * {@code Value.UnmarshalJSON} in evalcore/types.go). Internal: not part of the public API.
  */
@@ -71,8 +71,7 @@ public final class ValueDecoder {
     }
 
     boolean confidential = v.hasNonNull("confidential") && v.get("confidential").asBoolean();
-    String decryptWith = decryptWithMarker(v.get("decryptWith"));
-    return new Value(vt, payload, confidential, decryptWith);
+    return new Value(vt, payload, confidential);
   }
 
   /**
@@ -204,16 +203,5 @@ public final class ValueDecoder {
       default:
         return ValueType.STRING;
     }
-  }
-
-  /**
-   * The old-format {@code decryptWith} marker (qf1 spec 13.3 R1): absent, JSON null or {@code ""}
-   * mean none; any other JSON value (a string, number, boolean, array or object) is kept as a
-   * non-empty marker so the resolver fails that read. A non-string never fails the load.
-   */
-  static String decryptWithMarker(JsonNode n) {
-    if (n == null || n.isNull()) return null;
-    if (n.isTextual()) return n.asText().isEmpty() ? null : n.asText();
-    return n.toString();
   }
 }

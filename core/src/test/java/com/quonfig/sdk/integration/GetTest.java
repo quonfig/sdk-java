@@ -248,25 +248,6 @@ class GetTest {
   }
 
   @Test
-  @DisplayName("a qf1 secret shadows a document with the same key in configs")
-  void aQf1SecretShadowsADocumentWithTheSameKeyInConfigs() throws Exception {
-    TestSetup.withEnv(
-        TestSetup.map(
-            "QUONFIG_KEYSET",
-            qf1TestKeyset("QUONFIG_KEYSET/1"),
-            "QUONFIG_KEYSETX",
-            qf1TestKeyset("QUONFIG_KEYSET_TEST/1"),
-            "QUONFIG_KEYSET_TEST",
-            qf1TestKeyset("QUONFIG_KEYSET_TEST/1"),
-            "QUONFIG_KEYSET_TEST_PROD",
-            qf1TestKeyset("QUONFIG_KEYSET_TEST_PROD/new", "QUONFIG_KEYSET_TEST_PROD/old")),
-        () -> {
-          Quonfig client = TestSetup.client();
-          assertEquals("hello", client.getString("qf1.secret.shadowed", null));
-        });
-  }
-
-  @Test
   @DisplayName("qf1 secret on a keyset the environment does not hold returns the default")
   void qf1SecretOnAKeysetTheEnvironmentDoesNotHoldReturnsTheDefault() throws Exception {
     TestSetup.withEnv(
@@ -417,20 +398,6 @@ class GetTest {
           Quonfig client = TestSetup.client();
           assertEquals("DEFAULT", client.getString("qf1.secret.low.order.ephemeral", "DEFAULT"));
         });
-  }
-
-  @Test
-  @DisplayName("a value that still carries decryptWith returns the default")
-  void aValueThatStillCarriesDecryptwithReturnsTheDefault() throws Exception {
-    Quonfig client = TestSetup.client();
-    assertEquals("DEFAULT", client.getString("qf1.legacy.decrypt.with", "DEFAULT"));
-  }
-
-  @Test
-  @DisplayName("a value that still carries decryptWith with no default returns nil")
-  void aValueThatStillCarriesDecryptwithWithNoDefaultReturnsNil() throws Exception {
-    Quonfig client = TestSetup.client();
-    assertNull(client.getString("qf1.legacy.decrypt.with", null));
   }
 
   @Test

@@ -146,10 +146,10 @@ public final class Murmur3WeightedValueResolver implements WeightedValueResolver
   }
 
   /**
-   * Parse a {@code {type: <vt>, value: <raw>, confidential?, decryptWith?}} variant with the same
-   * typed decoder a top-level value uses ({@link ValueDecoder}), so json, duration, log_level and
-   * provided variants keep their type (qfg-lrlh) and the variant's own {@code confidential} and
-   * {@code decryptWith} decide decryption and telemetry redaction, as in sdk-go (qfg-goi1.10.19).
+   * Parse a {@code {type: <vt>, value: <raw>, confidential?}} variant with the same typed decoder a
+   * top-level value uses ({@link ValueDecoder}), so json, duration, log_level and provided variants
+   * keep their type (qfg-lrlh) and the variant's own {@code confidential} decides telemetry
+   * redaction, as in sdk-go (qfg-goi1.10.19).
    */
   private static Value parseSubValue(Object raw) {
     return ValueDecoder.decode(raw);

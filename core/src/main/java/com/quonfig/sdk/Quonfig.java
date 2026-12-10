@@ -2991,7 +2991,7 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
       // ciphertext (qf1 spec 13.5), never the plaintext.
       Value stored = match.value();
       if (cfg.type() == ConfigType.SECRET && stored != null && !stored.confidential()) {
-        stored = new Value(stored.type(), stored.value(), true, stored.decryptWith());
+        stored = new Value(stored.type(), stored.value(), true);
       }
       String reportable = Resolver.reportableValueFor(stored).orElse(null);
       // A java.time.Duration is not JSON-serializable and would drop the whole telemetry window

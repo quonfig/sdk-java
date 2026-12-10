@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Major release (3.0.0): the old `decryptWith` secrets format is gone, so qf1 is the only secrets
+format (qfg-8seuf.29.11). Keyset variables may now also hold a future key format (qfg-0wbpl.7).
+
+### BREAKING
+
+- **`decryptWith` removed.** `Value.decryptWith()` and the 4-argument constructor
+  `Value(ValueType, Object, boolean, String)` are removed; use `Value(ValueType, Object, boolean)`.
+  The deprecated `com.quonfig.sdk.eval.Encryption` class (old AES-GCM `decrypt`) is removed.
+- **A leftover `decryptWith` field is ignored.** 2.5.x failed a read of a value that still carried
+  `decryptWith` with `QuonfigDecryptionException`. 3.0.0 no longer looks at the field: like any
+  unknown field it is ignored, so such a value in `configs/` is served as its stored text (the old
+  ciphertext), and a `secrets/` value is decrypted as qf1 as usual. Telemetry redaction now follows
+  `confidential` (and the `SECRET` config type) only.
+- **`QuonfigDecryptionException#errorClass()`** no longer returns `null` for a leftover
+  `decryptWith` value, since that failure no longer exists.
+
+### Added
+
+- **Future key entries in a keyset variable** (spec 6.2 step 4, qfg-0wbpl.7). A well-formed
+  private entry of a later format (`qf2-priv-...`, `qf3-priv-...`, `qf10-priv-...`) is skipped with
+  one WARN naming the keyset, the entry's position and its version prefix (never its body), and the
+  `qf1-priv-` entries are still used. A keyset holding only future entries fails a qf1 read with
+  `key_not_held`. `qf0-`, leading-zero, upper-case, public and malformed entries are still
+  `keyset_invalid`. sdk-java 3.0.0 is the first release safe to hold a qf2 key.
+
+### Upgrade notes
+
+1. Before upgrading, make sure no config still carries `decryptWith`: move old secrets to
+   `secrets/` as qf1 values with the `qfg` CLI (`qfg verify` rejects `decryptWith`).
+2. Replace any `new Value(type, value, confidential, decryptWith)` with
+   `new Value(type, value, confidential)`, and drop calls to `Value#decryptWith()` and
+   `Encryption.decrypt(...)`.
+
+### Tests and tooling
+
+- CI pins integration-test-data `v2026.12.10` (decryptWith cases dropped, qf1 future-entry vectors,
+  pre-ready getter cases); generated integration tests regenerated.
+
 ## 2.5.1 - 2026-12-10
 
 Performance patch: typed reads and the logback/log4j2 log-level filters allocate several times
