@@ -41,7 +41,11 @@ WARN or telemetry payload: the golden-v1 corpus pin is unchanged after every com
   `core/build/reports/golden-v1/sdk-java-vs-reference.txt` and never fail the test.
 - **Benchmark runner** for integration-test-data `bench/`: `./gradlew :core:bench` prints one JSON
   line per scenario, case, telemetry setting and context mode (`-PbenchOut=FILE`,
-  `-PbenchJavaHome=DIR`). Run by hand; not part of `check` or CI.
+  `-PbenchJavaHome=DIR`). Not part of `check` and never a PR check.
+- CI: weekly `bench.yaml` (Monday 11:15 UTC and `workflow_dispatch`) runs `:core:bench` against
+  integration-test-data `bench/`, uploads the JSON lines as an artifact (90 days), writes a table
+  to the run summary and posts the headline cases to Slack. Runner ns/op is for trend only
+  (qfg-hcu43.8).
 - CI pins integration-test-data `v2026.12.09` (adds `bench/` and `corpus/golden-v1/`; nothing
   existing changed).
 
