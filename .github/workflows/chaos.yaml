@@ -90,9 +90,12 @@ jobs:
           # 00-boot-both-down-then-restore (init-failure vocabulary) and moves
           # 02's state row to 'disconnected' (qfg-6vno.3). v2026.10.22.2 moves
           # scenario 10 exp[0] to callback_errors_total (qfg-6vno.28).
+          # v2026.12.14 adds the not_applicable key (Timeline rule 5): case 7
+          # of 00 reports NOT_APPLICABLE while the constructor has returned no
+          # client object during a pending wait init.
           # scripts/check-itd-refs.sh
           # (run by test.yaml) fails CI when the three pins differ (qfg-6vno.7).
-          ref: v2026.12.10  # SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors (7d59d64)
+          ref: v2026.12.14  # case 7 not_applicable key, Timeline rule 5 (5b74f6a)
 
       - name: Checkout api-delivery
         # api-delivery is private; the default GITHUB_TOKEN cannot read it.

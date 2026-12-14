@@ -42,12 +42,24 @@ final class ExpectationTimeline {
     boolean failed;
     boolean skipped;
 
+    /** Timeline rule 5 terminal status NOT_APPLICABLE: never PASS, never SKIPPED, not a failure. */
+    boolean notApplicable;
+
+    /**
+     * Rule 5: true once any tick saw the runner hold a client object while initState() was
+     * 'pending'. From then on the expectation is a real test for the whole window.
+     */
+    boolean clientWhilePending;
+
+    /** Rule 5: ticks that were not applicable (no client object while init pending). */
+    int notApplicableTicks;
+
     State(ChaosScenario.Expectation exp) {
       this.exp = exp;
     }
 
     boolean terminal() {
-      return passed || failed || skipped;
+      return passed || failed || skipped || notApplicable;
     }
   }
 
@@ -64,8 +76,39 @@ final class ExpectationTimeline {
    * </ul>
    */
   static void step(State s, long elapsedMs, Supplier<Sample> sample) {
+    // No runner view: the runner always holds a client and has no init_failure state, so a
+    // not_applicable key is inert (the failover/ordering suite).
+    step(s, elapsedMs, true, null, sample);
+  }
+
+  /**
+   * As {@link #step(State, long, Supplier)}, plus Timeline rule 5 ({@code not_applicable}, ITD
+   * v2026.12.14). {@code hasClient} and {@code initState} are the runner's view this tick, read
+   * together ({@link ChaosProbe#runnerView()}).
+   *
+   * <ul>
+   *   <li>A tick with no client object while {@code initState} is 'pending' is not applicable: the
+   *       assertion is not sampled, the hold neither starts nor resets, it is not a failure.
+   *   <li>Any tick with a client object while 'pending' makes the expectation a normal test for the
+   *       whole window.
+   *   <li>Past {@code within_ms} with no completed hold: NOT_APPLICABLE if no tick ever had a
+   *       client while pending (and at least one tick was not applicable), else the normal FAIL.
+   * </ul>
+   *
+   * Without the key every tick is sampled, so a client leaf with no client object fails.
+   */
+  static void step(
+      State s, long elapsedMs, boolean hasClient, String initState, Supplier<Sample> sample) {
     if (s.terminal()) return;
+    boolean declared = s.exp.notApplicable != null;
+    boolean pending = "pending".equals(initState);
+    if (declared && pending && hasClient) s.clientWhilePending = true;
     if (elapsedMs < s.exp.afterMs) return;
+    if (declared && !s.clientWhilePending && pending && !hasClient) {
+      s.notApplicableTicks++;
+      if (elapsedMs > s.exp.withinMs) s.notApplicable = true;
+      return;
+    }
     Sample r = sample.get();
     s.evaluated = true;
     if (r == Sample.SKIPPED) {
@@ -86,6 +129,12 @@ final class ExpectationTimeline {
     } else {
       s.heldSinceMs = -1;
     }
-    if (elapsedMs > s.exp.withinMs) s.failed = true;
+    if (elapsedMs > s.exp.withinMs) {
+      if (declared && !s.clientWhilePending && s.notApplicableTicks > 0) {
+        s.notApplicable = true;
+      } else {
+        s.failed = true;
+      }
+    }
   }
 }

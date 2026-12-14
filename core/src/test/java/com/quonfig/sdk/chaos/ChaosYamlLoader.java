@@ -21,7 +21,16 @@ final class ChaosYamlLoader {
 
   /** Every key {@code scenario.schema.json} allows on an expectation. */
   private static final Set<String> EXPECTATION_KEYS =
-      new LinkedHashSet<>(List.of("within_ms", "assert", "must_hold_for_ms", "after_ms"));
+      new LinkedHashSet<>(
+          List.of("within_ms", "assert", "must_hold_for_ms", "after_ms", "not_applicable"));
+
+  /** Every key the schema allows on {@code not_applicable} (both required). */
+  private static final Set<String> NOT_APPLICABLE_KEYS =
+      new LinkedHashSet<>(List.of("when", "reason"));
+
+  /** The schema's {@code not_applicable.when} enum. */
+  private static final Set<String> NOT_APPLICABLE_WHEN =
+      new LinkedHashSet<>(List.of(ChaosScenario.NotApplicable.NO_CLIENT_OBJECT_WHILE_INIT_PENDING));
 
   private ChaosYamlLoader() {}
 
@@ -153,9 +162,53 @@ final class ChaosYamlLoader {
       e.mustHoldForMs = asInt(em.get("must_hold_for_ms"), 0);
       e.afterMs = asInt(em.get("after_ms"), 0);
       e.assertExpr = asString(em.get("assert"));
+      if (em.containsKey("not_applicable")) {
+        e.notApplicable = parseNotApplicable(em.get("not_applicable"));
+      }
       out.add(e);
     }
     return out;
+  }
+
+  /**
+   * Timeline rule 5 (ITD v2026.12.14): {@code not_applicable} is an object with exactly {@code
+   * when} (enum) and a non-blank {@code reason}, mirroring the schema. Anything else fails loudly.
+   */
+  private static ChaosScenario.NotApplicable parseNotApplicable(Object raw) {
+    if (!(raw instanceof Map)) {
+      throw new IllegalArgumentException(
+          "chaos expectation key 'not_applicable' must be an object with when + reason, got: "
+              + raw);
+    }
+    Map<?, ?> m = (Map<?, ?>) raw;
+    for (Object key : m.keySet()) {
+      if (!NOT_APPLICABLE_KEYS.contains(String.valueOf(key))) {
+        throw new IllegalArgumentException(
+            "unknown not_applicable key '"
+                + key
+                + "' (allowed: "
+                + String.join(", ", NOT_APPLICABLE_KEYS)
+                + ")");
+      }
+    }
+    Object when = m.get("when");
+    if (!(when instanceof String) || !NOT_APPLICABLE_WHEN.contains(when)) {
+      throw new IllegalArgumentException(
+          "not_applicable.when '"
+              + when
+              + "' is not supported (allowed: "
+              + String.join(", ", NOT_APPLICABLE_WHEN)
+              + ")");
+    }
+    Object reason = m.get("reason");
+    if (!(reason instanceof String) || ((String) reason).isBlank()) {
+      throw new IllegalArgumentException(
+          "not_applicable.reason is required and must be a non-empty string, got: " + reason);
+    }
+    ChaosScenario.NotApplicable na = new ChaosScenario.NotApplicable();
+    na.when = (String) when;
+    na.reason = (String) reason;
+    return na;
   }
 
   @SuppressWarnings("unchecked")

@@ -70,6 +70,21 @@ final class ChaosTest {
   private static final List<String> SKIPPED_LEAVES =
       Collections.synchronizedList(new ArrayList<>());
 
+  /**
+   * Every expectation that ended NOT_APPLICABLE this run (Timeline rule 5), with its YAML reason.
+   * Printed as its own run-end count so it is never mistaken for a PASS or a SKIP.
+   */
+  private static final List<String> NOT_APPLICABLE =
+      Collections.synchronizedList(new ArrayList<>());
+
+  @AfterAll
+  static void printNotApplicableTally() {
+    synchronized (NOT_APPLICABLE) {
+      System.err.printf("chaos not applicable: %d%n", NOT_APPLICABLE.size());
+      for (String line : NOT_APPLICABLE) System.err.println("  " + line);
+    }
+  }
+
   @AfterAll
   static void printSkippedTally() {
     synchronized (SKIPPED_LEAVES) {
@@ -243,12 +258,13 @@ final class ChaosTest {
           new Thread(
               () -> {
                 try {
-                  Quonfig c = newProbedClient(initOb, probe, throwingCallback);
+                  // Bound and marked 'returned' in one step: the client object never appears
+                  // to the tick loop as held while init is pending (Timeline rule 5).
+                  Quonfig c = newProbedClient(initOb, probe, throwingCallback, "returned");
                   synchronized (clientBox) {
                     clientBox[0] = c;
                   }
                   c.onConfigUpdate(probe::onReadyEvent);
-                  probe.setInitState("returned");
                 } catch (QuonfigInitException e) {
                   System.err.println("init raised: " + e.getMessage());
                   Quonfig c = e.client();
@@ -258,7 +274,7 @@ final class ChaosTest {
                     }
                     if (keepRaised) {
                       // The runner catches the error and keeps the object (no dead clients).
-                      probe.bindClient(c);
+                      probe.bindClient(c, "raised");
                       c.onConfigUpdate(probe::onReadyEvent);
                     }
                   }
@@ -326,9 +342,12 @@ final class ChaosTest {
         long elapsed = System.currentTimeMillis() - baselineMs;
         boolean allTerminal = true;
         for (ExpState s : states) {
+          ChaosProbe.RunnerView rv = probe.runnerView();
           ExpectationTimeline.step(
               s.tl,
               elapsed,
+              rv.hasClient,
+              rv.initState,
               () -> {
                 ExpressionEvaluator.Result r = eval.evaluate(s.exp.assertExpr);
                 s.lastReason = r.reason;
@@ -346,7 +365,7 @@ final class ChaosTest {
       }
       // Anything still indeterminate is a fail.
       for (ExpState s : states) {
-        if (!s.tl.passed && !s.tl.skipped) {
+        if (!s.tl.passed && !s.tl.skipped && !s.tl.notApplicable) {
           s.tl.failed = true;
           if (!s.tl.evaluated) s.lastReason = "never evaluated: wall clock ended before after_ms";
         }
@@ -379,12 +398,29 @@ final class ChaosTest {
     int pass = 0;
     int fail = 0;
     int skipped = 0;
+    int notApplicable = 0;
     List<String> failures = new ArrayList<>();
     for (ExpState s : states) {
       for (String leaf : s.skippedLeaves) {
         SKIPPED_LEAVES.add(String.format("%s exp[%d]: %s", run.name, s.idx, leaf));
       }
-      if (s.tl.skipped) {
+      if (s.tl.notApplicable) {
+        // Timeline rule 5: its own status (never PASS, never SKIPPED), printed with the YAML
+        // reason.
+        notApplicable++;
+        String line =
+            String.format(
+                "NOT_APPLICABLE  exp[%d] within=%dms hold=%dms: %s — when %s (%d ticks): %s",
+                s.idx,
+                s.exp.withinMs,
+                s.exp.mustHoldForMs,
+                s.exp.assertExpr,
+                s.exp.notApplicable.when,
+                s.tl.notApplicableTicks,
+                s.exp.notApplicable.reason);
+        System.err.println(line);
+        NOT_APPLICABLE.add(run.name + " " + line);
+      } else if (s.tl.skipped) {
         skipped++;
         System.err.printf(
             "SKIP  exp[%d] within=%dms hold=%dms: %s — %s%n",
@@ -422,8 +458,9 @@ final class ChaosTest {
       failures.add(msg);
     }
     System.err.printf(
-        "scenario summary: %d passed, %d failed, %d skipped, %d chaos-event errors (%s)%n",
-        pass, fail, skipped, chaosErrors.size(), summary);
+        "scenario summary: %d passed, %d failed, %d skipped, not applicable: %d, %d chaos-event"
+            + " errors (%s)%n",
+        pass, fail, skipped, notApplicable, chaosErrors.size(), summary);
 
     if (!failures.isEmpty()) {
       throw new AssertionError(
@@ -505,6 +542,16 @@ final class ChaosTest {
    * user callback that throws on every config update.
    */
   static Quonfig newProbedClient(Options.Builder ob, ChaosProbe probe, boolean throwingCallback) {
+    return newProbedClient(ob, probe, throwingCallback, null);
+  }
+
+  /**
+   * As {@link #newProbedClient(Options.Builder, ChaosProbe, boolean)}; a non-null {@code
+   * initStateAfterBind} is set in the same step as the bind (init_failure scenarios). The probe is
+   * bound only after the constructor returns: no half-built client is ever exposed.
+   */
+  static Quonfig newProbedClient(
+      Options.Builder ob, ChaosProbe probe, boolean throwingCallback, String initStateAfterBind) {
     ob =
         ob
             // Route SDK SLF4J output into the probe so log-matching expectations
@@ -522,7 +569,11 @@ final class ChaosTest {
               });
     }
     Quonfig client = new Quonfig(ob.build());
-    probe.bindClient(client);
+    if (initStateAfterBind != null) {
+      probe.bindClient(client, initStateAfterBind);
+    } else {
+      probe.bindClient(client);
+    }
     return client;
   }
 
