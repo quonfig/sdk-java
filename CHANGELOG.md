@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Major release (3.0.0): the old `decryptWith` secrets format is gone, so qf1 is the only secrets
+## 3.0.0 - 2026-12-14
+
+Major release: the old `decryptWith` secrets format is gone, so qf1 is the only secrets
 format (qfg-8seuf.29.11). Keyset variables may now also hold a future key format (qfg-0wbpl.7).
 
 ### BREAKING
@@ -37,8 +39,10 @@ format (qfg-8seuf.29.11). Keyset variables may now also hold a future key format
 
 ### Tests and tooling
 
-- CI pins integration-test-data `v2026.12.10` (decryptWith cases dropped, qf1 future-entry vectors,
+- CI pins integration-test-data `v2026.12.14` (decryptWith cases dropped, qf1 future-entry vectors,
   pre-ready getter cases); generated integration tests regenerated.
+- Chaos runner: accepts the `not_applicable` expectation key and implements Timeline rule 5 (a
+  tick with no client object while init is pending is not applicable).
 
 ## 2.5.1 - 2026-12-10
 
