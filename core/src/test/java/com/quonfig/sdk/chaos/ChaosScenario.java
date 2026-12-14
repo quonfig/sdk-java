@@ -90,5 +90,20 @@ final class ChaosScenario {
     int afterMs;
 
     String assertExpr;
+
+    /**
+     * Optional {@code not_applicable} declaration (integration-test-data chaos README "Timeline
+     * rules" 5); null when the key is absent.
+     */
+    NotApplicable notApplicable;
+  }
+
+  /** {@code not_applicable: {when, reason}} on an expectation (Timeline rule 5). */
+  static final class NotApplicable {
+    /** The only {@code when} value the schema allows today. */
+    static final String NO_CLIENT_OBJECT_WHILE_INIT_PENDING = "no_client_object_while_init_pending";
+
+    String when;
+    String reason;
   }
 }

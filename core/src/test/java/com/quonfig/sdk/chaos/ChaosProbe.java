@@ -54,6 +54,8 @@ final class ChaosProbe implements AutoCloseable {
   private final AtomicInteger readyEvents = new AtomicInteger();
   // Runner-owned: the outcome of the init call in init_failure scenarios (00-*); null otherwise.
   private volatile String initState;
+  // Guards view + initState together so runnerView() is one consistent snapshot.
+  private final Object runnerLock = new Object();
 
   // processStillAlive (qfg-6vno.3): a JVM does not exit when a background thread dies, so "the
   // process survived" means "no thread died from an uncaught exception while this probe watched".
@@ -133,9 +135,41 @@ final class ChaosProbe implements AutoCloseable {
         });
   }
 
+  /**
+   * Binds {@code client} and sets the runner's init state in one step, so no {@link #runnerView()}
+   * sees the client bound while the init state still says 'pending' (Timeline rule 5 would count
+   * that as a client held during a pending init).
+   */
+  void bindClient(Quonfig client, String initStateAfterBind) {
+    synchronized (runnerLock) {
+      bindClient(client);
+      this.initState = initStateAfterBind;
+    }
+  }
+
   /** Test seam: binds an arbitrary view (unit tests of the evaluator). */
   void bindView(SdkView v) {
-    this.view = v;
+    synchronized (runnerLock) {
+      this.view = v;
+    }
+  }
+
+  /** What the runner holds this tick, read together: Timeline rule 5's precondition. */
+  static final class RunnerView {
+    final boolean hasClient;
+    final String initState;
+
+    RunnerView(boolean hasClient, String initState) {
+      this.hasClient = hasClient;
+      this.initState = initState;
+    }
+  }
+
+  /** A consistent snapshot of (client object bound?, runner-tracked initState). */
+  RunnerView runnerView() {
+    synchronized (runnerLock) {
+      return new RunnerView(view != null, initState);
+    }
   }
 
   boolean hasClient() {
@@ -240,7 +274,9 @@ final class ChaosProbe implements AutoCloseable {
 
   /** Runner-owned: 'pending' | 'returned' | 'raised' for the init call; null outside 00-*. */
   void setInitState(String s) {
-    this.initState = s;
+    synchronized (runnerLock) {
+      this.initState = s;
+    }
   }
 
   String initState() {

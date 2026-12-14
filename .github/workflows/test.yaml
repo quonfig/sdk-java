@@ -29,7 +29,7 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          ref: v2026.12.10  # SDK 3.0 wave: decryptWith cases dropped, qf1 future-entry vectors (7d59d64)
+          ref: v2026.12.14  # case 7 not_applicable key, Timeline rule 5 (5b74f6a)
 
       - name: Check integration-test-data pins match
         # test.yaml, chaos.yaml and failover-chaos.yaml must pin ONE ITD tag
