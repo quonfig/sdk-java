@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 3.0.1 - 2026-12-15
+
+No code changes. This release is the first signed with the new release key.
+
+- **Release signing key rotated to Ed25519.** Artifacts from 3.0.1 on are signed by
+  `345BA60AE865DFB1843B6D08AA0255D2974839FC` (ed25519, Quonfig Releases
+  <releases@quonfig.com>), published on keys.openpgp.org and keyserver.ubuntu.com and
+  certified by the previous key. Versions up to 3.0.0 stay signed by the previous RSA-4096 key
+  `CD113BD4AB26AFDE490C740CD74DE4700B8D9D14` and keep verifying against it. If your build pins
+  signing keys (Gradle `verification-metadata.xml`, Maven pgpverify), add the new key.
+
 ## 3.0.0 - 2026-12-14
 
 Major release: the old `decryptWith` secrets format is gone, so qf1 is the only secrets
