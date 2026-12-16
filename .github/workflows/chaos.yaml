@@ -95,7 +95,7 @@ jobs:
           # client object during a pending wait init.
           # scripts/check-itd-refs.sh
           # (run by test.yaml) fails CI when the three pins differ (qfg-6vno.7).
-          ref: v2026.12.16.1  # qf2 secrets vectors and corpus (f2f5a34)
+          ref: v2026.12.16.3  # qf2 generator target, qf1 version-qf3 vector (795672c)
 
       - name: Checkout api-delivery
         # api-delivery is private; the default GITHUB_TOKEN cannot read it.

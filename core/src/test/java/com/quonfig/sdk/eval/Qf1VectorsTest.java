@@ -236,18 +236,9 @@ class Qf1VectorsTest {
                               Qf1Reader.Qf1Exception.class,
                               () -> reader.decrypt(n.get("ciphertext").asText()));
                       String expected = n.get("expectedError").asText();
-                      String prefix = "qf1 ";
-                      if ("version-qf2".equals(n.get("name").asText())) {
-                        // qf2 spec 16 item 7, OPEN: this qf1 vector is "qf2" + the rest of a qf1
-                        // string. A qf2-capable reader dispatches it to the qf2 path (qf2 spec 8),
-                        // where its 64-byte payload is below 1136 bytes: malformed, as the Go
-                        // reference gives. Revisit when the vector becomes version-qf3.
-                        expected = "malformed";
-                        prefix = "qf2 ";
-                      }
                       assertEquals(expected, e.errorClass().wireName(), e.getMessage());
                       assertTrue(
-                          e.getMessage().startsWith(prefix + expected + ": "), e.getMessage());
+                          e.getMessage().startsWith("qf1 " + expected + ": "), e.getMessage());
                       assertNoLeak(e, n.get("env"), n.get("ciphertext").asText());
                     }));
   }
