@@ -36,7 +36,24 @@ subprojects {
         }
     }
 
+    // Compile for 17 (the floor), but run the tests on another JDK when asked:
+    // `./gradlew test -PtestJavaVersion=25`. qf2 secrets need ML-KEM-768 in the JDK: every JDK
+    // from 24, and some older updates that backported it (Temurin 17.0.21 has it, OpenJDK
+    // 17.0.1 does not). The SDK decides by a known-answer probe, never by version.
+    // `-PexpectXWing=true|false` makes Qf2ProbeExpectationTest fail unless the probe answers that,
+    // so each CI step is checked to cover the side of the probe it claims to.
+    val testJavaVersion = providers.gradleProperty("testJavaVersion").orNull
+    val expectXWing = providers.gradleProperty("expectXWing").orNull
+    val toolchains = extensions.getByType<JavaToolchainService>()
     tasks.withType<Test>().configureEach {
+        if (testJavaVersion != null) {
+            javaLauncher.set(
+                toolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(testJavaVersion)) },
+            )
+        }
+        if (expectXWing != null) {
+            systemProperty("quonfig.test.expectXWing", expectXWing)
+        }
         useJUnitPlatform()
         // Tests resolve fixtures via `user.dir`/.. → integration-test-data (sibling of
         // sdk-java). Pinning workingDir to rootProject keeps that lookup stable now that

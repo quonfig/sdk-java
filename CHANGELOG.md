@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- **Reads qf2 (post-quantum) secrets** beside qf1 (qfg-71so0.7). A `qf2:` value is encrypted
+  with X-Wing (X25519 together with ML-KEM-768) and decrypted on read like a `qf1:` one. Keyset
+  variables may hold `qf1-priv-` and `qf2-priv-` entries in any order. Needs ML-KEM-768 in the JDK
+  at run time: Java 24 or later, or an older update that has it backported (Temurin 17.0.21 does,
+  17.0.1 does not). The SDK still runs on Java 17 and adds no dependency. On a JDK without it a
+  `qf2:` value fails that one read with the new error class `unsupported_runtime`, and qf1 values keep working.
+  The SDK checks the JDK's ML-KEM-768 once per process with a known-answer test.
+
+### Changed
+
+- **A malformed `qf2-priv-` entry now fails its keyset.** 3.0.x skipped any `qf2-priv-` entry
+  with a WARN, even a truncated one. This release parses it, so a bad paste that 3.0.x only
+  warned about makes every read of that keyset fail with `keyset_invalid`, qf1 values included.
+  Before upgrading, check that each `qf2-priv-` entry is whole (52 characters). Entries of later
+  formats (`qf3-priv-` and up) are still skipped with a WARN.
+- A `qf2:` value is no longer `unsupported_version`: it decrypts, or fails with a qf2 class
+  (`qf2 key_not_held`, `qf2 unsupported_runtime`, ...). `key_not_held` marks each held
+  fingerprint with its format when the keyset holds a qf2 key.
+
 ## 3.0.1 - 2026-12-15
 
 No code changes. This release is the first signed with the new release key.

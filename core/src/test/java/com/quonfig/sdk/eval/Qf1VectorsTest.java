@@ -336,7 +336,8 @@ class Qf1VectorsTest {
             Qf1Reader.Qf1Exception.class,
             () -> Qf1Reader.parseKeyset("QUONFIG_KEYSET_TEST", " ,," + good + ", ,not-a-key,"));
     assertEquals(
-        "qf1 keyset_invalid: QUONFIG_KEYSET_TEST entry 2 is not a qf1 private key", e.getMessage());
+        "qf1 keyset_invalid: QUONFIG_KEYSET_TEST entry 2 is not a qf1 or qf2 private key",
+        e.getMessage());
   }
 
   @Test
@@ -355,7 +356,7 @@ class Qf1VectorsTest {
     assertEquals(1, warnings.size(), "one warning per parse, not per read: " + warnings);
     String w = warnings.get(0);
     assertTrue(w.contains("QUONFIG_KEYSET_TEST"), w);
-    assertTrue(w.contains("entry 2 (qf2)"), w);
+    assertTrue(w.contains("entry 2 (qf3)"), w);
     assertNoEnvLeak(w, p.get("env").get("QUONFIG_KEYSET_TEST").asText());
   }
 
@@ -372,7 +373,7 @@ class Qf1VectorsTest {
     assertEquals("key_not_held", e.errorClass().wireName());
     assertTrue(e.getMessage().endsWith("fingerprints []"), e.getMessage());
     assertEquals(1, warnings.size(), warnings.toString());
-    assertTrue(warnings.get(0).contains("entry 1 (qf2), entry 2 (qf10)"), warnings.get(0));
+    assertTrue(warnings.get(0).contains("entry 1 (qf3), entry 2 (qf10)"), warnings.get(0));
   }
 
   @Test
@@ -933,7 +934,7 @@ class Qf1VectorsTest {
     assertNull(e.getCause());
     assertEquals(0, e.getSuppressed().length);
     String text = e.getMessage() + "\n" + e;
-    assertFalse(text.contains("qf1-priv-"), text);
+    assertFalse(text.matches("(?s).*qf[0-9]+-priv-.*"), text);
     if (env != null) {
       Iterator<Map.Entry<String, JsonNode>> it = env.fields();
       while (it.hasNext()) assertNoEnvLeak(text, it.next().getValue().asText());

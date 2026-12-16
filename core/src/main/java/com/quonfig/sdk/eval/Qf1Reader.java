@@ -39,13 +39,16 @@ import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.LoggerFactory;
 
 /**
- * The read side of the qf1 secret format: parses a stored {@code
- * qf1:<KEYSET>:<FINGERPRINT>:<PAYLOAD>} value, finds the private key by (keyset name, fingerprint)
- * in the environment variable named by the keyset, and decrypts it with X25519, HKDF-SHA256 and
- * AES-256-GCM.
+ * The read side of the qf1 and qf2 secret formats: parses a stored {@code
+ * qf1:<KEYSET>:<FINGERPRINT>:<PAYLOAD>} or {@code qf2:...} value, finds the private key by (keyset
+ * name, format, fingerprint) in the environment variable named by the keyset, and decrypts it: qf1
+ * with X25519, qf2 with X-Wing ({@link XWing}), then HKDF-SHA256 and AES-256-GCM for both.
  *
- * <p>Spec: {@code project/plans/secrets-qf1-spec.md}; section numbers in comments refer to it.
- * There is no writer: SDKs only read. Every regular expression is a full-string match ({@link
+ * <p>Spec: {@code project/plans/secrets-qf1-spec.md}; section numbers in comments refer to it
+ * unless they say qf2, which means {@code project/plans/secrets-qf2-spec.md} (a delta on qf1 with
+ * matching section numbers). Both formats share one parse of the keyset env var, one cache, the
+ * base64url decoder, HKDF and AES-GCM; only the key agreement differs. There is no writer: SDKs
+ * only read. Every regular expression is a full-string match ({@link
  * java.util.regex.Matcher#matches()}), every split keeps trailing empty fields ({@code split(":",
  * -1)}), and the env value is stripped of space, tab, CR and LF only (6.2), never {@link
  * String#trim()} or {@link String#strip()}.
@@ -70,7 +73,9 @@ final class Qf1Reader {
     KEY_NOT_HELD("key_not_held"),
     INVALID_EPHEMERAL_KEY("invalid_ephemeral_key"),
     DECRYPT_FAILED("decrypt_failed"),
-    INVALID_KEY_ENTRY("invalid_key_entry");
+    INVALID_KEY_ENTRY("invalid_key_entry"),
+    /** qf2 only: the value is qf2 and this runtime cannot perform X-Wing (qf2 spec 9.1, 9.4). */
+    UNSUPPORTED_RUNTIME("unsupported_runtime");
 
     private final String wireName;
 
@@ -84,16 +89,31 @@ final class Qf1Reader {
     }
   }
 
-  /** A qf1 failure. No cause, no suppressed exceptions: the message is all there is. */
+  /**
+   * A qf1 or qf2 read failure, {@code <version> <class>: <detail>}. No cause, no suppressed
+   * exceptions: the message is all there is.
+   */
   static final class Qf1Exception extends Exception {
     private static final long serialVersionUID = 1L;
+    private final String version;
     private final ErrorClass errorClass;
     private final String detail;
 
     Qf1Exception(ErrorClass errorClass, String detail) {
-      super("qf1 " + errorClass.wireName() + ": " + detail, null, false, true);
+      this("qf1", errorClass, detail);
+    }
+
+    /** {@code version} is the format of the value or key being read: {@code qf1} or {@code qf2}. */
+    Qf1Exception(String version, ErrorClass errorClass, String detail) {
+      super(version + " " + errorClass.wireName() + ": " + detail, null, false, true);
+      this.version = version;
       this.errorClass = errorClass;
       this.detail = detail;
+    }
+
+    /** The format whose read failed: {@code qf1} or {@code qf2}. */
+    String version() {
+      return version;
     }
 
     ErrorClass errorClass() {
@@ -109,6 +129,7 @@ final class Qf1Reader {
   static final byte[] HKDF_INFO = "quonfig.com/qf1/X25519".getBytes(StandardCharsets.US_ASCII);
 
   private static final String VERSION_PREFIX = "qf1:";
+  private static final String QF2_PREFIX = "qf2:";
   private static final String PRIVATE_KEY_PREFIX = "qf1-priv-";
   private static final int KEY_LENGTH = 32;
   private static final int TAG_BITS = 128;
@@ -123,14 +144,14 @@ final class Qf1Reader {
   private static final Pattern BASE64URL = Pattern.compile("[A-Za-z0-9_-]+");
 
   /**
-   * A private entry of a FUTURE qf version (qf2, qf3, ..., qf10, ...), spec 6.2 step 4 (revised by
-   * qfg-0wbpl.1). Such an entry is skipped, not parsed and not counted, so a keyset can hold a qf2
-   * key next to its qf1 keys before this SDK reads qf2. Anything else that is not a qf1 private key
-   * (qf0, a leading zero, upper case, a public entry, a bad character, whitespace inside) is still
-   * keyset_invalid.
+   * A private entry of a FUTURE qf version (qf3, ..., qf10, ...), qf2 spec 6.2 step 4. Such an
+   * entry is skipped, not parsed and not counted, so a keyset can hold a newer key next to its
+   * current ones. qf2 is no longer future: a {@code qf2-priv-} entry is parsed, and a malformed one
+   * fails the keyset. Anything else that is not a qf1 or qf2 private key (qf0, a leading zero,
+   * upper case, a public entry, a bad character, whitespace inside) is keyset_invalid.
    */
   private static final Pattern FUTURE_PRIVATE_ENTRY =
-      Pattern.compile("(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+");
+      Pattern.compile("(qf(?:[3-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+");
 
   /** X25519 base point u = 9, little-endian. */
   private static final byte[] BASE_POINT = basePoint();
@@ -167,29 +188,47 @@ final class Qf1Reader {
   private final Resolver.EnvLookup envLookup;
   private final Jca jca;
   private final Consumer<String> warn;
+
+  /** ML-KEM-768 when this runtime can perform X-Wing (qf2 9.4), else {@code null}. */
+  private final XWing.MlKem mlkem;
+
   private final Map<String, CachedKeyset> cache = new ConcurrentHashMap<>();
 
   /** Most keyset names cached per reader; names are writer-chosen, so the map is bounded. */
   static final int MAX_CACHED_KEYSETS = 64;
 
   Qf1Reader(Resolver.EnvLookup envLookup) {
-    this(envLookup, DEFAULT_JCA, DEFAULT_WARN);
+    this(envLookup, DEFAULT_JCA, DEFAULT_WARN, XWing.defaultMlKem());
   }
 
   Qf1Reader(Resolver.EnvLookup envLookup, Jca jca) {
-    this(envLookup, jca, DEFAULT_WARN);
+    this(envLookup, jca, DEFAULT_WARN, XWing.defaultMlKem());
   }
 
   /** Tests only: a reader whose skipped-entry warning goes to {@code warn}. */
   Qf1Reader(Resolver.EnvLookup envLookup, Consumer<String> warn) {
-    this(envLookup, DEFAULT_JCA, warn);
+    this(envLookup, DEFAULT_JCA, warn, XWing.defaultMlKem());
   }
 
-  private Qf1Reader(Resolver.EnvLookup envLookup, Jca jca, Consumer<String> warn) {
+  /** Tests only: a reader on a runtime that cannot perform X-Wing (the probe says no, qf2 9.4). */
+  static Qf1Reader withoutXWing(Resolver.EnvLookup envLookup) {
+    return new Qf1Reader(envLookup, DEFAULT_JCA, DEFAULT_WARN, null);
+  }
+
+  /**
+   * Tests only: {@link #withoutXWing(Resolver.EnvLookup)} with its warnings going to {@code warn}.
+   */
+  static Qf1Reader withoutXWing(Resolver.EnvLookup envLookup, Consumer<String> warn) {
+    return new Qf1Reader(envLookup, DEFAULT_JCA, warn, null);
+  }
+
+  private Qf1Reader(
+      Resolver.EnvLookup envLookup, Jca jca, Consumer<String> warn, XWing.MlKem mlkem) {
     if (envLookup == null) throw new IllegalArgumentException("envLookup is required");
     this.envLookup = envLookup;
     this.jca = jca;
     this.warn = warn;
+    this.mlkem = mlkem;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -197,21 +236,37 @@ final class Qf1Reader {
   // ---------------------------------------------------------------------------------------------
 
   /**
-   * Decrypts one stored qf1 value. Only the env var named by the value's keyset field is read, and
-   * only after that name passes spec 2.
+   * Decrypts one stored qf1 or qf2 value, dispatching on its prefix (qf2 spec 8). Only the env var
+   * named by the value's keyset field is read, and only after the value parses; a qf2 value on a
+   * runtime without X-Wing reads no env var at all.
    */
   String decrypt(String value) throws Qf1Exception {
-    Ciphertext ct = parse(value);
+    Ciphertext ct = value != null && value.startsWith(QF2_PREFIX) ? parseQf2(value) : parse(value);
+    if (ct.version.equals("qf2") && mlkem == null) {
+      throw new Qf1Exception(
+          "qf2",
+          ErrorClass.UNSUPPORTED_RUNTIME,
+          "value is encrypted to "
+              + shown(ct.keyset)
+              + " fingerprint "
+              + ct.fingerprint
+              + " with a post-quantum key; this needs ML-KEM-768 and SHA3-256 in the Java"
+              + " runtime's JCA providers, which Java 24 or later has (running Java "
+              + System.getProperty("java.version")
+              + ")");
+    }
     try {
       return decryptParsed(ct);
     } catch (JcaRefusal u) {
       // The runtime's JCA provider refuses an algorithm (for example a FIPS-restricted provider
       // without X25519). Nothing is wrong with the value or the keyset; say so, per value.
       throw new Qf1Exception(
+          ct.version,
           ErrorClass.DECRYPT_FAILED,
           "this Java runtime refused "
               + u.algorithm
-              + " (a restricted JCA provider, for example FIPS mode), so it cannot read qf1"
+              + " (a restricted JCA provider, for example FIPS mode), so it cannot read "
+              + ct.version
               + " secrets; the value and the "
               + shown(ct.keyset)
               + " entries are not at fault");
@@ -221,10 +276,11 @@ final class Qf1Reader {
   private String decryptParsed(Ciphertext ct) throws Qf1Exception {
     Keyset ks;
     try {
-      ks = keyset(ct.keyset);
+      ks = keyset(ct.keyset, ct.version);
     } catch (Qf1Exception e) {
       if (e.errorClass() == ErrorClass.KEYSET_MISSING) {
         throw new Qf1Exception(
+            ct.version,
             ErrorClass.KEYSET_MISSING,
             "value is encrypted to "
                 + shown(ct.keyset)
@@ -239,19 +295,25 @@ final class Qf1Reader {
   }
 
   Keyset keyset(String name) throws Qf1Exception {
+    return keyset(name, "qf1");
+  }
+
+  /** The parsed keyset; a failure is reported with {@code version}, the format being read. */
+  Keyset keyset(String name, String version) throws Qf1Exception {
     Optional<String> found = envLookup.lookup(name);
     if (found == null || found.isEmpty()) {
-      throw new Qf1Exception(ErrorClass.KEYSET_MISSING, "this runtime has no " + shown(name));
+      throw new Qf1Exception(
+          version, ErrorClass.KEYSET_MISSING, "this runtime has no " + shown(name));
     }
     String value = found.get();
     byte[] digest = sha256(value.getBytes(StandardCharsets.UTF_8));
     CachedKeyset cached = cache.get(name);
     if (cached != null && MessageDigest.isEqual(cached.valueDigest, digest)) {
-      return cached.get();
+      return cached.get(version);
     }
     CachedKeyset fresh;
     try {
-      Keyset parsed = parseKeyset(name, value, jca);
+      Keyset parsed = parseKeyset(name, value, jca, mlkem);
       // One warning per parse (a new env value), never per read; positions and versions only.
       if (!parsed.skipped.isEmpty()) warn.accept(skippedEntriesWarning(name, parsed.skipped));
       fresh = new CachedKeyset(digest, parsed, null, null);
@@ -262,7 +324,7 @@ final class Qf1Reader {
       // Check and put under one lock, so concurrent first reads cannot grow past the bound.
       if (cache.containsKey(name) || cache.size() < MAX_CACHED_KEYSETS) cache.put(name, fresh);
     }
-    return fresh.get();
+    return fresh.get(version);
   }
 
   private static final class CachedKeyset {
@@ -278,9 +340,12 @@ final class Qf1Reader {
       this.errorDetail = errorDetail;
     }
 
-    /** A fresh exception per call, so no thread rethrows another thread's instance. */
-    Keyset get() throws Qf1Exception {
-      if (keyset == null) throw new Qf1Exception(errorClass, errorDetail);
+    /**
+     * A fresh exception per call, so no thread rethrows another thread's instance. One parse serves
+     * both formats, so the version in the text is the one of the value being read.
+     */
+    Keyset get(String version) throws Qf1Exception {
+      if (keyset == null) throw new Qf1Exception(version, errorClass, errorDetail);
       return keyset;
     }
   }
@@ -289,18 +354,33 @@ final class Qf1Reader {
   // Parse (spec 3.5)
   // ---------------------------------------------------------------------------------------------
 
-  /** A parsed qf1 value. */
+  /** A parsed qf1 or qf2 value. */
   static final class Ciphertext {
+    /** {@code qf1} or {@code qf2}. */
+    final String version;
+
     final String keyset;
     final String fingerprint;
     final byte[] aad;
+
+    /**
+     * The key agreement input as transmitted: qf1's 32-byte ephemeral key {@code E}, or qf2's
+     * 1120-byte X-Wing ciphertext {@code CT}. Either is the first half of the HKDF salt.
+     */
     final byte[] ephemeral;
+
     final byte[] sealed;
 
     Ciphertext(String keyset, String fingerprint, byte[] ephemeral, byte[] sealed) {
+      this("qf1", keyset, fingerprint, ephemeral, sealed);
+    }
+
+    Ciphertext(String version, String keyset, String fingerprint, byte[] ephemeral, byte[] sealed) {
+      this.version = version;
       this.keyset = keyset;
       this.fingerprint = fingerprint;
-      this.aad = ("qf1:" + keyset + ":" + fingerprint + ":").getBytes(StandardCharsets.US_ASCII);
+      this.aad =
+          (version + ":" + keyset + ":" + fingerprint + ":").getBytes(StandardCharsets.US_ASCII);
       this.ephemeral = ephemeral;
       this.sealed = sealed;
     }
@@ -308,18 +388,40 @@ final class Qf1Reader {
 
   /** Applies spec 3.5 in order; the first failing step decides the class. Reads no env. */
   static Ciphertext parse(String v) throws Qf1Exception {
-    if (v == null || !v.startsWith(VERSION_PREFIX)) {
+    return parseVersion(v, "qf1", MIN_PAYLOAD_LENGTH, KEY_LENGTH);
+  }
+
+  /**
+   * qf2 spec 3.5: steps 1 to 4 as qf1 with {@code qf2:}, then a payload of at least 1136 bytes
+   * whose X-Wing ciphertext {@code CT = payload[0:1120]} has the top bit of {@code ct_X} (payload
+   * byte 1119) clear. {@code ct_M} is not inspected. Reads no env.
+   */
+  static Ciphertext parseQf2(String v) throws Qf1Exception {
+    return parseVersion(v, "qf2", XWing.CIPHERTEXT_LENGTH + TAG_BITS / 8, XWing.CIPHERTEXT_LENGTH);
+  }
+
+  /**
+   * The shared parse (3.5) of {@code <version>:<KEYSET>:<FINGERPRINT>:<PAYLOAD>}: the first {@code
+   * kemLength} payload bytes are the key agreement input, whose last byte must have its top bit
+   * clear (qf1's {@code E}, qf2's {@code ct_X}).
+   */
+  private static Ciphertext parseVersion(String v, String version, int minPayload, int kemLength)
+      throws Qf1Exception {
+    if (v == null || !v.startsWith(version + ":")) {
       if (v != null && OTHER_VERSION.matcher(v).lookingAt()) {
         throw new Qf1Exception(
+            version,
             ErrorClass.UNSUPPORTED_VERSION,
-            "value uses an unsupported qf version; this SDK reads qf1 only");
+            "value uses an unsupported qf version; this SDK reads qf1 and qf2");
       }
-      throw new Qf1Exception(ErrorClass.MALFORMED, "value is not a qf1 string");
+      throw new Qf1Exception(version, ErrorClass.MALFORMED, "value is not a qf1 or qf2 string");
     }
     String[] fields = v.split(":", -1);
     if (fields.length != 4) {
       throw new Qf1Exception(
-          ErrorClass.MALFORMED, "value has " + fields.length + " colon-separated fields, want 4");
+          version,
+          ErrorClass.MALFORMED,
+          "value has " + fields.length + " colon-separated fields, want 4");
     }
     String keyset = fields[1];
     String fp = fields[2];
@@ -327,6 +429,7 @@ final class Qf1Reader {
       // Field 2 is writer-controlled and failed the name rule, so it may hold anything (a pasted
       // key or plaintext): report only its length, never its text.
       throw new Qf1Exception(
+          version,
           ErrorClass.INVALID_KEYSET_NAME,
           "keyset field ("
               + keyset.length()
@@ -335,25 +438,33 @@ final class Qf1Reader {
     }
     if (!FINGERPRINT.matcher(fp).matches()) {
       throw new Qf1Exception(
-          ErrorClass.MALFORMED, "fingerprint field is not 8 lowercase hex characters");
+          version, ErrorClass.MALFORMED, "fingerprint field is not 8 lowercase hex characters");
     }
     byte[] payload = decodeBase64url(fields[3]);
     if (payload == null) {
-      throw new Qf1Exception(ErrorClass.MALFORMED, "payload is not canonical unpadded base64url");
-    }
-    if (payload.length < MIN_PAYLOAD_LENGTH) {
       throw new Qf1Exception(
-          ErrorClass.MALFORMED,
-          "payload is " + payload.length + " bytes, want at least " + MIN_PAYLOAD_LENGTH);
+          version, ErrorClass.MALFORMED, "payload is not canonical unpadded base64url");
     }
-    if ((payload[KEY_LENGTH - 1] & 0x80) != 0) {
-      throw new Qf1Exception(ErrorClass.MALFORMED, "ephemeral key has its top bit set");
+    if (payload.length < minPayload) {
+      throw new Qf1Exception(
+          version,
+          ErrorClass.MALFORMED,
+          "payload is " + payload.length + " bytes, want at least " + minPayload);
+    }
+    if ((payload[kemLength - 1] & 0x80) != 0) {
+      throw new Qf1Exception(
+          version,
+          ErrorClass.MALFORMED,
+          "qf1".equals(version)
+              ? "ephemeral key has its top bit set"
+              : "X25519 part of the X-Wing ciphertext has its top bit set");
     }
     return new Ciphertext(
+        version,
         keyset,
         fp,
-        Arrays.copyOfRange(payload, 0, KEY_LENGTH),
-        Arrays.copyOfRange(payload, KEY_LENGTH, payload.length));
+        Arrays.copyOfRange(payload, 0, kemLength),
+        Arrays.copyOfRange(payload, kemLength, payload.length));
   }
 
   int cachedKeysetCount() {
@@ -427,14 +538,28 @@ final class Qf1Reader {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
   }
 
-  /** One held key: the private key and its derived 32-byte public key. */
+  /**
+   * One held key: its format, and the derived public key (32 bytes for qf1, 1216 for qf2). A qf1
+   * key holds its X25519 private key; a qf2 key its expanded X-Wing key.
+   */
   static final class HeldKey {
+    final String version;
     final PrivateKey privateKey;
+    final XWing.Key xwing;
     final byte[] publicKey;
 
     HeldKey(PrivateKey privateKey, byte[] publicKey) {
+      this.version = "qf1";
       this.privateKey = privateKey;
+      this.xwing = null;
       this.publicKey = publicKey;
+    }
+
+    HeldKey(XWing.Key xwing) {
+      this.version = "qf2";
+      this.privateKey = null;
+      this.xwing = xwing;
+      this.publicKey = xwing.publicKey;
     }
   }
 
@@ -475,21 +600,31 @@ final class Qf1Reader {
         + " ignored";
   }
 
-  /** A parsed keyset env var: fingerprint to key (6.2). Immutable. */
+  /** A parsed keyset env var: fingerprint to key, across both formats (6.2). Immutable. */
   static final class Keyset {
     final String name;
     final Map<String, HeldKey> keys;
     final List<SkippedEntry> skipped;
+    private final int heldNotUsable;
     private final Jca jca;
+    private final XWing.MlKem mlkem;
 
-    Keyset(String name, Map<String, HeldKey> keys, List<SkippedEntry> skipped, Jca jca) {
+    Keyset(
+        String name,
+        Map<String, HeldKey> keys,
+        List<SkippedEntry> skipped,
+        int heldNotUsable,
+        Jca jca,
+        XWing.MlKem mlkem) {
       this.name = name;
       this.keys = keys;
       this.skipped = skipped;
+      this.heldNotUsable = heldNotUsable;
       this.jca = jca;
+      this.mlkem = mlkem;
     }
 
-    /** Held fingerprints, sorted. Fingerprints are public. */
+    /** Held fingerprints of both formats, sorted. Fingerprints are public. */
     List<String> fingerprints() {
       return new ArrayList<>(new TreeSet<>(keys.keySet()));
     }
@@ -499,11 +634,36 @@ final class Qf1Reader {
       return skipped;
     }
 
-    /** Spec 8 steps 3 to 7. Looks the key up by fingerprint; never tries keys one by one. */
+    /**
+     * Distinct well-formed {@code qf2-priv-} entries kept as "held, not usable" because this
+     * runtime cannot perform X-Wing (qf2 6.2). Always 0 on a runtime that can.
+     */
+    int heldNotUsable() {
+      return heldNotUsable;
+    }
+
+    /**
+     * The held fingerprints for a key_not_held message (9.2): marked with their format when the
+     * keyset holds a qf2 key, else exactly as a qf1-only keyset always printed them.
+     */
+    private String heldList() {
+      boolean mixed = keys.values().stream().anyMatch(k -> k.version.equals("qf2"));
+      List<String> out = new ArrayList<>();
+      for (String fp : fingerprints()) {
+        out.add(mixed ? fp + " (" + keys.get(fp).version + ")" : fp);
+      }
+      return String.join(" ", out);
+    }
+
+    /**
+     * Spec 8 steps 3 to 7. Looks the key up by keyset, format and fingerprint; never tries keys one
+     * by one, and never a key of the other format (qf2 8 step 4).
+     */
     String open(Ciphertext ct) throws Qf1Exception {
       HeldKey held = keys.get(ct.fingerprint);
-      if (held == null) {
+      if (held == null || !held.version.equals(ct.version)) {
         throw new Qf1Exception(
+            ct.version,
             ErrorClass.KEY_NOT_HELD,
             "value is encrypted to "
                 + shown(ct.keyset)
@@ -512,26 +672,47 @@ final class Qf1Reader {
                 + "; this runtime holds "
                 + shown(name)
                 + " fingerprints ["
-                + String.join(" ", fingerprints())
+                + heldList()
                 + "]");
       }
-      byte[] shared = x25519(jca, held.privateKey, ct.ephemeral);
-      if (shared == null) {
-        throw new Qf1Exception(
-            ErrorClass.INVALID_EPHEMERAL_KEY,
-            "X25519 shared secret for "
-                + shown(ct.keyset)
-                + " fingerprint "
-                + ct.fingerprint
-                + " is all zero");
+      byte[] shared;
+      byte[] info;
+      if (held.xwing != null) {
+        XWing.Shared ss = XWing.decapsulate(jca, mlkem, held.xwing, ct.ephemeral);
+        if (ss == null) {
+          throw new Qf1Exception(
+              ct.version,
+              ErrorClass.INVALID_EPHEMERAL_KEY,
+              "X25519 shared secret of the X-Wing ciphertext for "
+                  + shown(ct.keyset)
+                  + " fingerprint "
+                  + ct.fingerprint
+                  + " is all zero");
+        }
+        shared = ss.combined.clone();
+        ss.wipe();
+        info = XWing.HKDF_INFO;
+      } else {
+        shared = x25519(jca, held.privateKey, ct.ephemeral);
+        if (shared == null) {
+          throw new Qf1Exception(
+              ErrorClass.INVALID_EPHEMERAL_KEY,
+              "X25519 shared secret for "
+                  + shown(ct.keyset)
+                  + " fingerprint "
+                  + ct.fingerprint
+                  + " is all zero");
+        }
+        info = HKDF_INFO;
       }
-      byte[] okm = deriveOkm(shared, ct.ephemeral, held.publicKey);
+      byte[] okm = deriveOkm(shared, ct.ephemeral, held.publicKey, info);
       Arrays.fill(shared, (byte) 0);
       byte[] plain;
       try {
         plain = gcmOpen(okm, ct.aad, ct.sealed);
       } catch (AEADBadTagException e) {
         throw new Qf1Exception(
+            ct.version,
             ErrorClass.DECRYPT_FAILED,
             "authentication failed for " + shown(ct.keyset) + " fingerprint " + ct.fingerprint);
       } finally {
@@ -541,6 +722,7 @@ final class Qf1Reader {
         return decodeUtf8Strict(plain);
       } catch (CharacterCodingException e) {
         throw new Qf1Exception(
+            ct.version,
             ErrorClass.DECRYPT_FAILED,
             "plaintext for "
                 + shown(ct.keyset)
@@ -555,11 +737,27 @@ final class Qf1Reader {
 
   /** Parses the value of the env var named {@code name} (6.2 steps 2 to 5). */
   static Keyset parseKeyset(String name, String value) throws Qf1Exception {
-    return parseKeyset(name, value, DEFAULT_JCA);
+    return parseKeyset(name, value, DEFAULT_JCA, XWing.defaultMlKem());
   }
 
   /** {@link #parseKeyset(String, String)} with the given JCA source. */
   static Keyset parseKeyset(String name, String value, Jca jca) throws Qf1Exception {
+    return parseKeyset(name, value, jca, XWing.defaultMlKem());
+  }
+
+  /** {@link #parseKeyset(String, String)} with the given ML-KEM; {@code null}: no X-Wing. */
+  static Keyset parseKeyset(String name, String value, XWing.MlKem mlkem) throws Qf1Exception {
+    return parseKeyset(name, value, DEFAULT_JCA, mlkem);
+  }
+
+  /**
+   * qf2 spec 6.2: every entry is checked for form first (qf1 and qf2 alike, so a bad entry is
+   * keyset_invalid on any runtime), then each key is derived and section 4 applies across both
+   * formats. With {@code mlkem == null} (no X-Wing) a qf2 entry is kept as "held, not usable": not
+   * derived, not in the map and not in the collision check.
+   */
+  static Keyset parseKeyset(String name, String value, Jca jca, XWing.MlKem mlkem)
+      throws Qf1Exception {
     List<String> entries = new ArrayList<>();
     for (String piece : value.split(",", -1)) {
       String p = stripEnvWhitespace(piece);
@@ -571,20 +769,31 @@ final class Qf1Reader {
     // Spec 6.2 step 4 before step 5: every entry must parse before any key is derived, so a bad
     // entry is keyset_invalid even on a runtime that would refuse the derivation.
     List<byte[]> raws = new ArrayList<>(entries.size());
+    List<byte[]> seeds = new ArrayList<>();
     List<SkippedEntry> skipped = new ArrayList<>();
     try {
       for (int i = 0; i < entries.size(); i++) {
-        java.util.regex.Matcher future = FUTURE_PRIVATE_ENTRY.matcher(entries.get(i));
+        String entry = entries.get(i);
+        java.util.regex.Matcher future = FUTURE_PRIVATE_ENTRY.matcher(entry);
         if (future.matches()) {
           skipped.add(new SkippedEntry(i + 1, future.group(1)));
           continue;
         }
         try {
-          raws.add(parsePrivateKeyEntry(entries.get(i)));
+          if (entry.startsWith(XWing.PRIVATE_KEY_PREFIX)) {
+            seeds.add(XWing.parsePrivateKeyEntry(entry));
+          } else {
+            raws.add(parsePrivateKeyEntry(entry));
+          }
         } catch (Qf1Exception e) {
+          String which =
+              entry.startsWith(PRIVATE_KEY_PREFIX)
+                  ? "a qf1 private key"
+                  : entry.startsWith(XWing.PRIVATE_KEY_PREFIX)
+                      ? "a qf2 private key"
+                      : "a qf1 or qf2 private key";
           throw new Qf1Exception(
-              ErrorClass.KEYSET_INVALID,
-              shown(name) + " entry " + (i + 1) + " is not a qf1 private key");
+              ErrorClass.KEYSET_INVALID, shown(name) + " entry " + (i + 1) + " is not " + which);
         }
       }
       Map<String, HeldKey> keys = new LinkedHashMap<>();
@@ -605,9 +814,41 @@ final class Qf1Reader {
         }
         keys.put(fp, new HeldKey(priv, pub));
       }
-      return new Keyset(name, Map.copyOf(keys), List.copyOf(skipped), jca);
+      int heldNotUsable = 0;
+      if (mlkem == null) {
+        // qf2 6.2: no X-Wing here. The form was checked above; keep each distinct entry as held,
+        // not usable, out of the map and the collision check. A qf2 value fails earlier anyway
+        // (unsupported_runtime, before any env read), so these are never looked up.
+        for (int i = 0; i < seeds.size(); i++) {
+          boolean repeat = false;
+          for (int j = 0; j < i && !repeat; j++) {
+            repeat = MessageDigest.isEqual(seeds.get(i), seeds.get(j));
+          }
+          if (!repeat) heldNotUsable++;
+        }
+      } else {
+        for (byte[] seed : seeds) {
+          XWing.Key key = XWing.keyFromSeed(jca, mlkem, seed);
+          String fp = fingerprint(key.publicKey);
+          HeldKey existing = keys.get(fp);
+          if (existing != null) {
+            // Same format and same public key: the same seed listed twice, collapse (4). Any
+            // other match, including a qf1 key with this fingerprint, is a collision.
+            if (existing.version.equals("qf2")
+                && MessageDigest.isEqual(existing.publicKey, key.publicKey)) {
+              continue;
+            }
+            throw new Qf1Exception(
+                ErrorClass.KEYSET_INVALID,
+                shown(name) + " holds two different keys with fingerprint " + fp);
+          }
+          keys.put(fp, new HeldKey(key));
+        }
+      }
+      return new Keyset(name, Map.copyOf(keys), List.copyOf(skipped), heldNotUsable, jca, mlkem);
     } finally {
       for (byte[] raw : raws) Arrays.fill(raw, (byte) 0);
+      for (byte[] seed : seeds) Arrays.fill(seed, (byte) 0);
     }
   }
 
@@ -783,12 +1024,20 @@ final class Qf1Reader {
    * {@code OKM = HKDF(salt = E || pub_r, ikm = S, info = INFO, L = 44)}; key [0:32], nonce rest.
    */
   static byte[] deriveOkm(byte[] shared, byte[] ephemeral, byte[] recipientPublic) {
+    return deriveOkm(shared, ephemeral, recipientPublic, HKDF_INFO);
+  }
+
+  /**
+   * HKDF with {@code salt = ephemeral || recipientPublic} and the given info: qf1 passes {@code E}
+   * and {@code pub_r}, qf2 the 1120-byte X-Wing ciphertext and the 1216-byte public key (qf2 5.3).
+   */
+  static byte[] deriveOkm(byte[] shared, byte[] ephemeral, byte[] recipientPublic, byte[] info) {
     byte[] salt = new byte[ephemeral.length + recipientPublic.length];
     System.arraycopy(ephemeral, 0, salt, 0, ephemeral.length);
     System.arraycopy(recipientPublic, 0, salt, ephemeral.length, recipientPublic.length);
     byte[] prk = hkdfExtract(salt, shared);
     try {
-      return hkdfExpand(prk, HKDF_INFO, OKM_LENGTH);
+      return hkdfExpand(prk, info, OKM_LENGTH);
     } finally {
       Arrays.fill(prk, (byte) 0);
     }
