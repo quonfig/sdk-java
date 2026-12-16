@@ -36,7 +36,17 @@ subprojects {
         }
     }
 
+    // Compile for 17 (the floor), but run the tests on another JDK when asked:
+    // `./gradlew test -PtestJavaVersion=25`. qf2 secrets need ML-KEM-768, which arrives in
+    // JDK 24; CI runs the suite on 17 (no X-Wing: unsupported_runtime) and on 25 (X-Wing).
+    val testJavaVersion = providers.gradleProperty("testJavaVersion").orNull
+    val toolchains = extensions.getByType<JavaToolchainService>()
     tasks.withType<Test>().configureEach {
+        if (testJavaVersion != null) {
+            javaLauncher.set(
+                toolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(testJavaVersion)) },
+            )
+        }
         useJUnitPlatform()
         // Tests resolve fixtures via `user.dir`/.. → integration-test-data (sibling of
         // sdk-java). Pinning workingDir to rootProject keeps that lookup stable now that

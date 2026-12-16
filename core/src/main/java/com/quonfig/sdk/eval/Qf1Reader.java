@@ -84,16 +84,31 @@ final class Qf1Reader {
     }
   }
 
-  /** A qf1 failure. No cause, no suppressed exceptions: the message is all there is. */
+  /**
+   * A qf1 or qf2 read failure, {@code <version> <class>: <detail>}. No cause, no suppressed
+   * exceptions: the message is all there is.
+   */
   static final class Qf1Exception extends Exception {
     private static final long serialVersionUID = 1L;
+    private final String version;
     private final ErrorClass errorClass;
     private final String detail;
 
     Qf1Exception(ErrorClass errorClass, String detail) {
-      super("qf1 " + errorClass.wireName() + ": " + detail, null, false, true);
+      this("qf1", errorClass, detail);
+    }
+
+    /** {@code version} is the format of the value or key being read: {@code qf1} or {@code qf2}. */
+    Qf1Exception(String version, ErrorClass errorClass, String detail) {
+      super(version + " " + errorClass.wireName() + ": " + detail, null, false, true);
+      this.version = version;
       this.errorClass = errorClass;
       this.detail = detail;
+    }
+
+    /** The format whose read failed: {@code qf1} or {@code qf2}. */
+    String version() {
+      return version;
     }
 
     ErrorClass errorClass() {
@@ -783,12 +798,20 @@ final class Qf1Reader {
    * {@code OKM = HKDF(salt = E || pub_r, ikm = S, info = INFO, L = 44)}; key [0:32], nonce rest.
    */
   static byte[] deriveOkm(byte[] shared, byte[] ephemeral, byte[] recipientPublic) {
+    return deriveOkm(shared, ephemeral, recipientPublic, HKDF_INFO);
+  }
+
+  /**
+   * HKDF with {@code salt = ephemeral || recipientPublic} and the given info: qf1 passes {@code E}
+   * and {@code pub_r}, qf2 the 1120-byte X-Wing ciphertext and the 1216-byte public key (qf2 5.3).
+   */
+  static byte[] deriveOkm(byte[] shared, byte[] ephemeral, byte[] recipientPublic, byte[] info) {
     byte[] salt = new byte[ephemeral.length + recipientPublic.length];
     System.arraycopy(ephemeral, 0, salt, 0, ephemeral.length);
     System.arraycopy(recipientPublic, 0, salt, ephemeral.length, recipientPublic.length);
     byte[] prk = hkdfExtract(salt, shared);
     try {
-      return hkdfExpand(prk, HKDF_INFO, OKM_LENGTH);
+      return hkdfExpand(prk, info, OKM_LENGTH);
     } finally {
       Arrays.fill(prk, (byte) 0);
     }

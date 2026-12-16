@@ -355,7 +355,7 @@ class Qf1VectorsTest {
     assertEquals(1, warnings.size(), "one warning per parse, not per read: " + warnings);
     String w = warnings.get(0);
     assertTrue(w.contains("QUONFIG_KEYSET_TEST"), w);
-    assertTrue(w.contains("entry 2 (qf2)"), w);
+    assertTrue(w.contains("entry 2 (qf3)"), w);
     assertNoEnvLeak(w, p.get("env").get("QUONFIG_KEYSET_TEST").asText());
   }
 
@@ -372,7 +372,7 @@ class Qf1VectorsTest {
     assertEquals("key_not_held", e.errorClass().wireName());
     assertTrue(e.getMessage().endsWith("fingerprints []"), e.getMessage());
     assertEquals(1, warnings.size(), warnings.toString());
-    assertTrue(warnings.get(0).contains("entry 1 (qf2), entry 2 (qf10)"), warnings.get(0));
+    assertTrue(warnings.get(0).contains("entry 1 (qf3), entry 2 (qf10)"), warnings.get(0));
   }
 
   @Test
