@@ -2773,9 +2773,14 @@ public final class Quonfig implements AutoCloseable, LoggerClient {
     return new EvaluationDetails<>(value, reason, VALUE_ONLY_VARIANT, null, code, null, null);
   }
 
-  /** The qf1 class from a reader message {@code "qf1 <class>: ..."}, else {@code null}. */
+  /**
+   * The reader class from a message {@code "qf1 <class>: ..."} or {@code "qf2 <class>: ..."}, else
+   * {@code null}.
+   */
   private static String qf1ErrorClass(String message) {
-    if (message == null || !message.startsWith("qf1 ")) return null;
+    if (message == null || !(message.startsWith("qf1 ") || message.startsWith("qf2 "))) {
+      return null;
+    }
     int colon = message.indexOf(':');
     if (colon <= 4) return null;
     String cls = message.substring(4, colon);

@@ -236,9 +236,18 @@ class Qf1VectorsTest {
                               Qf1Reader.Qf1Exception.class,
                               () -> reader.decrypt(n.get("ciphertext").asText()));
                       String expected = n.get("expectedError").asText();
+                      String prefix = "qf1 ";
+                      if ("version-qf2".equals(n.get("name").asText())) {
+                        // qf2 spec 16 item 7, OPEN: this qf1 vector is "qf2" + the rest of a qf1
+                        // string. A qf2-capable reader dispatches it to the qf2 path (qf2 spec 8),
+                        // where its 64-byte payload is below 1136 bytes: malformed, as the Go
+                        // reference gives. Revisit when the vector becomes version-qf3.
+                        expected = "malformed";
+                        prefix = "qf2 ";
+                      }
                       assertEquals(expected, e.errorClass().wireName(), e.getMessage());
                       assertTrue(
-                          e.getMessage().startsWith("qf1 " + expected + ": "), e.getMessage());
+                          e.getMessage().startsWith(prefix + expected + ": "), e.getMessage());
                       assertNoLeak(e, n.get("env"), n.get("ciphertext").asText());
                     }));
   }
@@ -336,7 +345,8 @@ class Qf1VectorsTest {
             Qf1Reader.Qf1Exception.class,
             () -> Qf1Reader.parseKeyset("QUONFIG_KEYSET_TEST", " ,," + good + ", ,not-a-key,"));
     assertEquals(
-        "qf1 keyset_invalid: QUONFIG_KEYSET_TEST entry 2 is not a qf1 private key", e.getMessage());
+        "qf1 keyset_invalid: QUONFIG_KEYSET_TEST entry 2 is not a qf1 or qf2 private key",
+        e.getMessage());
   }
 
   @Test
@@ -933,7 +943,7 @@ class Qf1VectorsTest {
     assertNull(e.getCause());
     assertEquals(0, e.getSuppressed().length);
     String text = e.getMessage() + "\n" + e;
-    assertFalse(text.contains("qf1-priv-"), text);
+    assertFalse(text.matches("(?s).*qf[0-9]+-priv-.*"), text);
     if (env != null) {
       Iterator<Map.Entry<String, JsonNode>> it = env.fields();
       while (it.hasNext()) assertNoEnvLeak(text, it.next().getValue().asText());

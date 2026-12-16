@@ -2,7 +2,10 @@ package com.quonfig.sdk.eval;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,8 +16,12 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -234,5 +241,342 @@ class Qf2VectorsTest {
                       String field = p.get("ciphertext").asText().split(":", -1)[3];
                       assertArrayEquals(payload, Qf1Reader.decodeBase64url(field));
                     }));
+  }
+
+  // ----- the reader: decrypt, dispatching on the value's prefix (spec 8) -----
+
+  static Resolver.EnvLookup envOf(JsonNode env) {
+    return name -> {
+      JsonNode v = env == null ? null : env.get(name);
+      return v == null || v.isNull() ? Optional.empty() : Optional.of(v.asText());
+    };
+  }
+
+  /**
+   * The error prefix for a value: {@code qf2 } for a qf2 string, else the qf1 path's {@code qf1 }.
+   */
+  static String prefixOf(String value) {
+    return value.startsWith("qf2:") ? "qf2 " : "qf1 ";
+  }
+
+  @TestFactory
+  Stream<DynamicTest> positiveDecrypts() {
+    return list("positive").stream()
+        .map(
+            p ->
+                DynamicTest.dynamicTest(
+                    p.get("name").asText(),
+                    () -> {
+                      requireXWing();
+                      Qf1Reader reader = new Qf1Reader(envOf(vectors.get("positiveEnv")));
+                      String out = reader.decrypt(p.get("ciphertext").asText());
+                      assertEquals(p.get("plaintext").asText(), out);
+                      assertEquals(
+                          p.get("plaintextHex").asText(),
+                          HEX.formatHex(out.getBytes(StandardCharsets.UTF_8)));
+                    }));
+  }
+
+  @TestFactory
+  Stream<DynamicTest> decryptOnly() {
+    List<JsonNode> cases = list("decryptOnly");
+    assertEquals(4, cases.size(), "vector count changed: review new cases");
+    return cases.stream()
+        .map(
+            d ->
+                DynamicTest.dynamicTest(
+                    d.get("name").asText(),
+                    () -> {
+                      if (d.get("ciphertext").asText().startsWith("qf2:")) requireXWing();
+                      String out =
+                          new Qf1Reader(envOf(d.get("env"))).decrypt(d.get("ciphertext").asText());
+                      assertEquals(d.get("plaintext").asText(), out);
+                      assertEquals(
+                          d.get("plaintextHex").asText(),
+                          HEX.formatHex(out.getBytes(StandardCharsets.UTF_8)));
+                    }));
+  }
+
+  @TestFactory
+  Stream<DynamicTest> negatives() {
+    List<JsonNode> cases = list("negative");
+    assertEquals(25, cases.size(), "vector count changed: review new cases");
+    assertEquals(11, cases.stream().filter(c -> c.get("mustReject").asBoolean()).count());
+    return cases.stream()
+        .map(
+            n ->
+                DynamicTest.dynamicTest(
+                    n.get("name").asText()
+                        + (n.get("mustReject").asBoolean() ? " [mustReject]" : ""),
+                    () -> {
+                      String value = n.get("ciphertext").asText();
+                      if (value.startsWith("qf2:")) requireXWing();
+                      Qf1Reader reader = new Qf1Reader(envOf(n.get("env")));
+                      Qf1Reader.Qf1Exception e =
+                          assertThrows(Qf1Reader.Qf1Exception.class, () -> reader.decrypt(value));
+                      String expected = n.get("expectedError").asText();
+                      assertEquals(expected, e.errorClass().wireName(), e.getMessage());
+                      assertTrue(
+                          e.getMessage().startsWith(prefixOf(value) + expected + ": "),
+                          e.getMessage());
+                      Qf1VectorsTest.assertNoLeak(e, n.get("env"), value);
+                    }));
+  }
+
+  // ----- key entries and env values (6.1, 6.2); readers never parse public entries -----
+
+  /** Fingerprint to version ({@code qf1} or {@code qf2}) of every key in the vector keysets. */
+  static Map<String, String> versionByFingerprint() {
+    Map<String, String> out = new HashMap<>();
+    for (JsonNode ks : vectors.get("keysets")) {
+      for (JsonNode k : ks.get("keys")) {
+        out.put(k.get("fingerprint").asText(), k.get("version").asText());
+      }
+    }
+    return out;
+  }
+
+  @TestFactory
+  Stream<DynamicTest> keyEntryCases() {
+    List<DynamicTest> out = new ArrayList<>();
+    for (JsonNode c : list("keyEntryCases")) {
+      String kind = c.get("kind").asText();
+      if ("publicKeyEntry".equals(kind)) continue; // readers never parse public entries
+      out.add(
+          DynamicTest.dynamicTest(
+              kind + ": " + c.get("name").asText(),
+              () -> {
+                String input = c.get("input").asText();
+                if ("privateKeyEntry".equals(kind)) {
+                  if (c.has("expectedHex")) {
+                    assertEquals(
+                        c.get("expectedHex").asText(),
+                        HEX.formatHex(XWing.parsePrivateKeyEntry(input)));
+                  } else {
+                    Qf1Reader.Qf1Exception e =
+                        assertThrows(
+                            Qf1Reader.Qf1Exception.class, () -> XWing.parsePrivateKeyEntry(input));
+                    assertEquals(c.get("expectedError").asText(), e.errorClass().wireName());
+                    assertFalse(e.getMessage().contains(input));
+                  }
+                } else if ("envValue".equals(kind)) {
+                  String ks = c.get("keyset").asText();
+                  if (c.has("expectedFingerprints")) {
+                    requireXWing();
+                    Qf1Reader.Keyset parsed = Qf1Reader.parseKeyset(ks, input);
+                    TreeSet<String> want = new TreeSet<>();
+                    c.get("expectedFingerprints").forEach(f -> want.add(f.asText()));
+                    assertEquals(new ArrayList<>(want), parsed.fingerprints());
+                    List<String> wantSkipped = new ArrayList<>();
+                    if (c.has("expectedSkipped")) {
+                      c.get("expectedSkipped")
+                          .forEach(
+                              s ->
+                                  wantSkipped.add(
+                                      s.get("position").asInt() + ":" + s.get("version").asText()));
+                    }
+                    List<String> gotSkipped = new ArrayList<>();
+                    parsed.skipped().forEach(s -> gotSkipped.add(s.position() + ":" + s.version()));
+                    assertEquals(wantSkipped, gotSkipped);
+                    assertEquals(0, parsed.heldNotUsable());
+                  } else {
+                    if (c.get("name").asText().contains("collision")) requireXWing();
+                    Qf1Reader.Qf1Exception e =
+                        assertThrows(
+                            Qf1Reader.Qf1Exception.class, () -> Qf1Reader.parseKeyset(ks, input));
+                    assertEquals(c.get("expectedError").asText(), e.errorClass().wireName());
+                    assertTrue(e.getMessage().contains(ks), e.getMessage());
+                    Qf1VectorsTest.assertNoEnvLeak(e.getMessage(), input);
+                  }
+                } else {
+                  fail("unknown keyEntryCases kind " + kind);
+                }
+              }));
+    }
+    assertEquals(14, out.size());
+    return out.stream();
+  }
+
+  // ----- a runtime without X-Wing (9.4), forced by the probe seam: runs on every JDK -----
+
+  @TestFactory
+  Stream<DynamicTest> withoutXWingEveryQf2ValueIsUnsupportedRuntimeAfterParsing() {
+    List<JsonNode> all = new ArrayList<>();
+    all.addAll(list("positive"));
+    all.addAll(list("decryptOnly"));
+    all.addAll(list("negative"));
+    return all.stream()
+        .filter(c -> c.get("ciphertext").asText().startsWith("qf2:"))
+        .map(
+            c ->
+                DynamicTest.dynamicTest(
+                    c.get("name").asText(),
+                    () -> {
+                      String value = c.get("ciphertext").asText();
+                      List<String> read = new ArrayList<>();
+                      JsonNode env = c.has("env") ? c.get("env") : vectors.get("positiveEnv");
+                      Resolver.EnvLookup counting =
+                          name -> {
+                            read.add(name);
+                            return envOf(env).lookup(name);
+                          };
+                      Qf1Reader.Qf1Exception e =
+                          assertThrows(
+                              Qf1Reader.Qf1Exception.class,
+                              () -> Qf1Reader.withoutXWing(counting).decrypt(value));
+                      // Spec 8: parse first (its classes win), then unsupported_runtime, before
+                      // any env var is read.
+                      String want;
+                      try {
+                        Qf1Reader.parseQf2(value);
+                        want = "unsupported_runtime";
+                      } catch (Qf1Reader.Qf1Exception parseError) {
+                        want = parseError.errorClass().wireName();
+                      }
+                      assertEquals(want, e.errorClass().wireName(), e.getMessage());
+                      assertTrue(e.getMessage().startsWith("qf2 " + want + ": "), e.getMessage());
+                      assertEquals(List.of(), read, "no env var is read");
+                      Qf1VectorsTest.assertNoLeak(e, env, value);
+                    }));
+  }
+
+  @Test
+  void unsupportedRuntimeNamesWhatIsMissingTheVersionThatHasItAndTheKey() {
+    JsonNode p = list("positive").get(0);
+    Qf1Reader.Qf1Exception e =
+        assertThrows(
+            Qf1Reader.Qf1Exception.class,
+            () ->
+                Qf1Reader.withoutXWing(envOf(vectors.get("positiveEnv")))
+                    .decrypt(p.get("ciphertext").asText()));
+    String m = e.getMessage();
+    assertTrue(m.startsWith("qf2 unsupported_runtime: value is encrypted to "), m);
+    assertTrue(
+        m.contains(p.get("keyset").asText() + " fingerprint " + p.get("fingerprint").asText()), m);
+    assertTrue(m.contains("ML-KEM-768"), m);
+    assertTrue(m.contains("Java 24 or later"), m);
+    assertTrue(m.contains("running Java " + System.getProperty("java.version")), m);
+  }
+
+  @Test
+  void withoutXWingAQf1ValueStillDecryptsBesideAHeldButNotUsableQf2Entry() throws Exception {
+    JsonNode d =
+        list("decryptOnly").stream()
+            .filter(c -> "qf1-value-in-mixed-keyset".equals(c.get("name").asText()))
+            .findFirst()
+            .orElseThrow();
+    List<String> warnings = new ArrayList<>();
+    Qf1Reader reader = Qf1Reader.withoutXWing(envOf(d.get("env")), warnings::add);
+    assertEquals(d.get("plaintext").asText(), reader.decrypt(d.get("ciphertext").asText()));
+    assertEquals(List.of(), warnings, "a held-but-not-usable entry emits no warning (6.2)");
+  }
+
+  @TestFactory
+  Stream<DynamicTest> withoutXWingQf2EntriesAreFormCheckedAndHeldNotUsable() {
+    Map<String, String> versions = versionByFingerprint();
+    List<DynamicTest> out = new ArrayList<>();
+    for (JsonNode c : list("keyEntryCases")) {
+      if (!"envValue".equals(c.get("kind").asText())) continue;
+      out.add(
+          DynamicTest.dynamicTest(
+              c.get("name").asText(),
+              () -> {
+                String ks = c.get("keyset").asText();
+                String input = c.get("input").asText();
+                boolean collision = c.get("name").asText().contains("collision");
+                if (c.has("expectedFingerprints") || collision) {
+                  // Only qf1 keys are derived; each qf2 entry is kept as held, not usable, and
+                  // left out of the collision check, so the cross-format collision parses.
+                  Qf1Reader.Keyset parsed = Qf1Reader.parseKeyset(ks, input, (XWing.MlKem) null);
+                  List<String> qf1Fps = new ArrayList<>();
+                  if (c.has("expectedFingerprints")) {
+                    c.get("expectedFingerprints")
+                        .forEach(
+                            f -> {
+                              if ("qf1".equals(versions.get(f.asText()))) qf1Fps.add(f.asText());
+                            });
+                  } else {
+                    qf1Fps.add("c169acfd");
+                  }
+                  assertEquals(new ArrayList<>(new TreeSet<>(qf1Fps)), parsed.fingerprints());
+                  long qf2Entries =
+                      Arrays.stream(input.split(","))
+                          .map(Qf1Reader::stripEnvWhitespace)
+                          .filter(x -> x.startsWith("qf2-priv-"))
+                          .distinct()
+                          .count();
+                  assertEquals(qf2Entries, parsed.heldNotUsable());
+                } else {
+                  Qf1Reader.Qf1Exception e =
+                      assertThrows(
+                          Qf1Reader.Qf1Exception.class,
+                          () -> Qf1Reader.parseKeyset(ks, input, (XWing.MlKem) null));
+                  assertEquals(c.get("expectedError").asText(), e.errorClass().wireName());
+                }
+              }));
+    }
+    assertEquals(10, out.size());
+    return out.stream();
+  }
+
+  // ----- error text (9.2) and lookup by keyset + format + fingerprint -----
+
+  @Test
+  void keyNotHeldListsEveryHeldFingerprintMarkedWithItsFormat() {
+    requireXWing();
+    JsonNode n = negativeNamed("fingerprint-names-a-qf1-key");
+    Qf1Reader.Qf1Exception e =
+        assertThrows(
+            Qf1Reader.Qf1Exception.class,
+            () -> new Qf1Reader(envOf(n.get("env"))).decrypt(n.get("ciphertext").asText()));
+    assertTrue(
+        e.getMessage().endsWith("fingerprints [b0e76c9b (qf2) b3f48931 (qf1)]"), e.getMessage());
+    // The other direction: a qf1 value naming the qf2 key is key_not_held on the qf1 path.
+    JsonNode q = negativeNamed("qf1-value-fingerprint-names-a-qf2-key");
+    e =
+        assertThrows(
+            Qf1Reader.Qf1Exception.class,
+            () -> new Qf1Reader(envOf(q.get("env"))).decrypt(q.get("ciphertext").asText()));
+    assertTrue(e.getMessage().startsWith("qf1 key_not_held: "), e.getMessage());
+    assertTrue(
+        e.getMessage().endsWith("fingerprints [b0e76c9b (qf2) b3f48931 (qf1)]"), e.getMessage());
+  }
+
+  @Test
+  void aQf1AndAQf2ValueShareOneParsedKeysetCacheEntry() throws Exception {
+    requireXWing();
+    JsonNode qf2 =
+        list("positive").stream()
+            .filter(c -> "mixed-keyset-qf2-key".equals(c.get("name").asText()))
+            .findFirst()
+            .orElseThrow();
+    JsonNode qf1 =
+        list("decryptOnly").stream()
+            .filter(c -> "qf1-value-in-mixed-keyset".equals(c.get("name").asText()))
+            .findFirst()
+            .orElseThrow();
+    Qf1Reader reader = new Qf1Reader(envOf(vectors.get("positiveEnv")));
+    assertEquals(qf2.get("plaintext").asText(), reader.decrypt(qf2.get("ciphertext").asText()));
+    assertEquals(qf1.get("plaintext").asText(), reader.decrypt(qf1.get("ciphertext").asText()));
+    assertEquals(1, reader.cachedKeysetCount());
+  }
+
+  @Test
+  void aQf2ParserGivenAnotherVersionSaysUnsupportedVersion() {
+    String payload = list("positive").get(0).get("ciphertext").asText().split(":", -1)[3];
+    for (String v : List.of("qf1:", "qf3:", "qf10:")) {
+      Qf1Reader.Qf1Exception e =
+          assertThrows(
+              Qf1Reader.Qf1Exception.class,
+              () -> Qf1Reader.parseQf2(v + "QUONFIG_KEYSET_TEST:65b39b9c:" + payload));
+      assertEquals(Qf1Reader.ErrorClass.UNSUPPORTED_VERSION, e.errorClass(), v);
+    }
+  }
+
+  static JsonNode negativeNamed(String name) {
+    return list("negative").stream()
+        .filter(c -> name.equals(c.get("name").asText()))
+        .findFirst()
+        .orElseThrow();
   }
 }
