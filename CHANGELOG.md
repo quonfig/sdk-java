@@ -6,9 +6,10 @@
 
 - **Reads qf2 (post-quantum) secrets** beside qf1 (qfg-71so0.7). A `qf2:` value is encrypted
   with X-Wing (X25519 together with ML-KEM-768) and decrypted on read like a `qf1:` one. Keyset
-  variables may hold `qf1-priv-` and `qf2-priv-` entries in any order. Needs Java 24 or later at
-  run time; the SDK still runs on Java 17 and adds no dependency. On an older Java a `qf2:` value
-  fails that one read with the new error class `unsupported_runtime`, and qf1 values keep working.
+  variables may hold `qf1-priv-` and `qf2-priv-` entries in any order. Needs ML-KEM-768 in the JDK
+  at run time: Java 24 or later, or an older update that has it backported (Temurin 17.0.21 does,
+  17.0.1 does not). The SDK still runs on Java 17 and adds no dependency. On a JDK without it a
+  `qf2:` value fails that one read with the new error class `unsupported_runtime`, and qf1 values keep working.
   The SDK checks the JDK's ML-KEM-768 once per process with a known-answer test.
 
 ### Changed

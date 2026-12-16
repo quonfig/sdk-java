@@ -159,8 +159,10 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
   Over the network, entries of type `secret` are read the same way.
 - **Telemetry never sees the plaintext.** Evaluation summaries report a secret with type `SECRET`
   and its value redacted (`*****` plus a short hash of the stored ciphertext).
-- **qf2 needs Java 24 or later.** Reading a `qf2:` value needs ML-KEM-768, which the JDK has from
-  Java 24 (checked on Temurin 24 and 25). The SDK itself still runs on Java 17 and adds no
+- **qf2 needs a JDK with ML-KEM-768.** Reading a `qf2:` value needs ML-KEM-768 in the JDK. Every
+  JDK from Java 24 has it (checked on Temurin 24 and 25). Some older updates have it backported:
+  CI checks that Temurin 17.0.21 can read qf2 and Temurin 17.0.1 cannot, so before Java 24 it
+  depends on your vendor and update. The SDK itself still runs on Java 17 and adds no
   dependency. It decides once per process, by testing the JDK's ML-KEM-768 and SHA3-256 against a
   known answer (never by comparing version numbers), whether it can read qf2. On a runtime that
   cannot, a `qf2:` value fails that one read with `qf2 unsupported_runtime`, a message that names
@@ -178,9 +180,9 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
   it. sdk-java 3.0.0 is the first release safe to run with a `qf2-priv-` entry in a keyset
   variable; earlier releases fail every read of that keyset. 3.0.x skips that entry and fails a
   `qf2:` value with `unsupported_version`; the first release that reads qf2 is 3.1.0. Before a
-  keyset's values become qf2, every service that reads it must run sdk-java 3.1.0 or later on Java
-  24 or later. Rolling such a service back to an older SDK or an older Java fails every value on
-  that keyset.
+  keyset's values become qf2, every service that reads it must run sdk-java 3.1.0 or later on a JDK
+  with ML-KEM-768 (Java 24 or later is the safe choice). Rolling such a service back to an older
+  SDK or an older Java fails every value on that keyset.
 - **Detecting the failure in code.** `QuonfigDecryptionException#errorClass()` returns the class
   (`key_not_held`, `keyset_missing`, `unsupported_runtime`, ...) for both formats.
 

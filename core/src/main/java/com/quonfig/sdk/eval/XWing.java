@@ -22,11 +22,11 @@ import javax.crypto.SecretKey;
  * <p>Spec: {@code project/plans/secrets-qf2-spec.md}; section numbers in comments refer to it.
  *
  * <p>ML-KEM-768 comes from the JDK ({@code KeyPairGenerator}/{@code KEM} "ML-KEM-768", JDK 24 and
- * later). The SDK compiles for and runs on Java 17, so {@code javax.crypto.KEM} (Java 21) is
- * reached by reflection, and whether this runtime can do X-Wing is decided once per process by
- * {@link #available()}: a known-answer probe of the primitives, never a version comparison (9.4).
- * On a runtime that fails the probe every qf2 value is {@code unsupported_runtime} and nothing else
- * changes; qf1 keeps working.
+ * later, and some older updates with a backport, such as Temurin 17.0.21). The SDK compiles for and
+ * runs on Java 17, so {@code javax.crypto.KEM} (Java 21) is reached by reflection, and whether this
+ * runtime can do X-Wing is decided once per process by {@link #available()}: a known-answer probe
+ * of the primitives, never a version comparison (9.4). On a runtime that fails the probe every qf2
+ * value is {@code unsupported_runtime} and nothing else changes; qf1 keeps working.
  *
  * <p>The JDK cannot hand back the public key of an ML-KEM private key imported from a seed, so the
  * key pair is generated with {@code KeyPairGenerator} from a {@link SecureRandom} that returns
@@ -81,7 +81,10 @@ final class XWing {
     byte[] decapsulate(PrivateKey key, byte[] ciphertext) throws GeneralSecurityException;
   }
 
-  /** The JDK's ML-KEM-768 (JDK 24+), with {@code javax.crypto.KEM} reached by reflection. */
+  /**
+   * The JDK's ML-KEM-768 (JDK 24+, or a backport), with {@code javax.crypto.KEM} reached by
+   * reflection.
+   */
   static final class JdkMlKem implements MlKem {
     /** DER prefix of an X.509 SubjectPublicKeyInfo holding a 1184-byte ML-KEM-768 key. */
     private static final byte[] SPKI_PREFIX =

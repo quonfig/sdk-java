@@ -37,6 +37,15 @@ jobs:
         working-directory: sdk-java
         run: ./scripts/check-itd-refs.sh
 
+      # Temurin 17.0.1 for the "probe says no" step below: an early 17 update without ML-KEM-768.
+      # Installed first, so the setup-java step after it still sets the default JAVA_HOME.
+      - name: Set up Java 17.0.1 (no ML-KEM-768)
+        id: jdk-no-xwing
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4
+        with:
+          distribution: temurin
+          java-version: 17.0.1
+
       # Java 25 too, for the qf2 step below; the last version listed is the default JAVA_HOME,
       # so the build and the main test run stay on the matrix version (the 17 floor).
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4
@@ -79,14 +88,17 @@ jobs:
           git diff --exit-code core/src/test/java/com/quonfig/sdk/integration/ \
             || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=java' in integration-test-data/generators, run ./gradlew spotlessApply, and commit the result."; exit 1; }
 
+      # qf2 secrets (X-Wing) need ML-KEM-768 in the JDK. The SDK decides by a known-answer probe,
+      # never by version, and the answer is vendor- and update-specific: every JDK from 24 has it,
+      # and the latest Temurin 17 (17.0.21 when this was written) has it backported. Each step
+      # below passes -PexpectXWing, so Qf2ProbeExpectationTest fails if the probe answers the other
+      # way and a step can never silently cover the wrong side. This step: latest Temurin 17, yes.
       - name: Test
         working-directory: sdk-java
-        run: ./gradlew test
+        run: ./gradlew test -PexpectXWing=true
 
-      # qf2 secrets (X-Wing) need ML-KEM-768, which the JDK has from 24. The step above runs them
-      # on 17, where the probe says no and every qf2 value must be unsupported_runtime; this one
-      # runs the secrets tests again on 25, where the probe must say yes (Qf2VectorsTest fails
-      # rather than skips if it does not). Compiled for 17 either way.
+      # The secrets tests again on Java 25, where the probe must say yes (Qf2VectorsTest also fails
+      # rather than skips on 24+). Compiled for 17 either way.
       - name: Test qf2 secrets on Java 25
         working-directory: sdk-java
         run: >-
@@ -95,4 +107,22 @@ jobs:
           --tests 'com.quonfig.sdk.Qf*'
           --tests 'com.quonfig.sdk.integration.SecretsQf2Test'
           -PtestJavaVersion=25
+          -PexpectXWing=true
           -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64
+
+      # The same secrets tests where the real probe says no (Temurin 17.0.1), so the client-level
+      # unsupported_runtime branches (Qf2SecretsClientTest, SecretsQf2Test) run against a real
+      # runtime, not only the reader's test seam. Gradle runs on that JDK and auto-detection is
+      # off, so the toolchain for 17 can only be that JDK.
+      - name: Test qf2 secrets without X-Wing (Java 17.0.1)
+        working-directory: sdk-java
+        env:
+          JAVA_HOME: ${{ steps.jdk-no-xwing.outputs.path }}
+        run: >-
+          ./gradlew :core:test
+          --tests 'com.quonfig.sdk.eval.Qf*'
+          --tests 'com.quonfig.sdk.Qf*'
+          --tests 'com.quonfig.sdk.integration.SecretsQf2Test'
+          -PexpectXWing=false
+          -Porg.gradle.java.installations.auto-detect=false
+          -Porg.gradle.java.installations.auto-download=false
