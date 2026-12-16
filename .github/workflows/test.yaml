@@ -29,7 +29,7 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          ref: v2026.12.14  # case 7 not_applicable key, Timeline rule 5 (5b74f6a)
+          ref: v2026.12.16.1  # qf2 secrets vectors and corpus (f2f5a34)
 
       - name: Check integration-test-data pins match
         # test.yaml, chaos.yaml and failover-chaos.yaml must pin ONE ITD tag
@@ -37,10 +37,14 @@ jobs:
         working-directory: sdk-java
         run: ./scripts/check-itd-refs.sh
 
+      # Java 25 too, for the qf2 step below; the last version listed is the default JAVA_HOME,
+      # so the build and the main test run stay on the matrix version (the 17 floor).
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4
         with:
           distribution: temurin
-          java-version: ${{ matrix.java-version }}
+          java-version: |
+            25
+            ${{ matrix.java-version }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b  # v4
@@ -74,3 +78,16 @@ jobs:
       - name: Test
         working-directory: sdk-java
         run: ./gradlew test
+
+      # qf2 secrets (X-Wing) need ML-KEM-768, which the JDK has from 24. The step above runs them
+      # on 17, where the probe says no and every qf2 value must be unsupported_runtime; this one
+      # runs the secrets tests again on 25, where the probe must say yes (Qf2VectorsTest fails
+      # rather than skips if it does not). Compiled for 17 either way.
+      - name: Test qf2 secrets on Java 25
+        working-directory: sdk-java
+        run: >-
+          ./gradlew :core:test
+          --tests 'com.quonfig.sdk.eval.Qf*'
+          --tests 'com.quonfig.sdk.Qf*'
+          -PtestJavaVersion=25
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64

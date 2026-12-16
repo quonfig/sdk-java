@@ -53,7 +53,7 @@ jobs:
           path: integration-test-data
           # Same tag as test.yaml, chaos.yaml and failover-chaos.yaml;
           # scripts/check-itd-refs.sh (run by test.yaml) fails CI when they differ.
-          ref: v2026.12.14  # case 7 not_applicable key, Timeline rule 5 (5b74f6a)
+          ref: v2026.12.16.1  # qf2 secrets vectors and corpus (f2f5a34)
 
       - name: Set up Java
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v4

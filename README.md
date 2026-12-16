@@ -126,8 +126,10 @@ They share one contract with every Quonfig SDK (2.2.0+):
 
 ## Secrets
 
-A secret is a document in the workspace's `secrets/` directory. Each value is a `qf1:` string,
-encrypted to a public key of a **keyset**. The SDK decrypts it when you read it, with a typed
+A secret is a document in the workspace's `secrets/` directory. Each value is a `qf1:` or `qf2:`
+string, encrypted to a public key of a **keyset**. `qf2` is the post-quantum format (X-Wing:
+X25519 together with ML-KEM-768); `qf1` uses X25519 alone. One keyset, and one document, can hold
+both. The SDK decrypts it when you read it, with a typed
 string getter, exactly like any other string config:
 
 ```java
@@ -137,26 +139,35 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
 - **Keys come from the environment.** A value names its keyset, for example
   `qf1:QUONFIG_KEYSET_PROD:...`, and the SDK reads the private keys from the environment variable of
   that exact name. Keyset names match `QUONFIG_KEYSET`, `QUONFIG_KEYSET_<NAME>` (uppercase letters,
-  digits and `_`-separated parts). The variable holds one or more `qf1-priv-...` entries separated
-  by commas; spaces, tabs and newlines around an entry are ignored. During a key rotation it holds
-  both the old and the new entry. An entry of a later key format (`qf2-priv-...`, `qf3-priv-...`)
-  is skipped with one WARN that names the keyset and the entry's position, never its body, and the
-  `qf1-priv-` entries are still used (3.0.0 and later), so the variable can hold a future key before
-  this SDK reads it. The SDK reads keysets through `Options.Builder#envLookup`, so a test can inject
+  digits and `_`-separated parts). The variable holds one or more `qf1-priv-...` or `qf2-priv-...`
+  entries, in any order, separated by commas; spaces, tabs and newlines around an entry are
+  ignored. During a key rotation it holds both the old and the new entry. A malformed entry of
+  either format (a truncated paste, say) fails every read of that keyset. An entry of a later key
+  format (`qf3-priv-...`) is skipped with one WARN that names the keyset and the entry's position,
+  never its body, and the other entries are still used, so the variable can hold a future key
+  before this SDK reads it. The SDK reads keysets through `Options.Builder#envLookup`, so a test can inject
   them.
 - **A missing or broken keyset fails only those reads.** The client still starts and serves every
   other key. A read of an affected secret behaves like any value that cannot be decrypted: the typed
   getter returns your default and logs one WARN, the `*Details` variant reports `Reason.ERROR`, and
-  `getStringOrThrow` throws `QuonfigDecryptionException`. The message starts with the qf1 error
-  class (for example `qf1 keyset_missing` or `qf1 key_not_held`) and names the keyset and the
-  fingerprints this runtime holds versus the one the value needs. It never contains a key, the
+  `getStringOrThrow` throws `QuonfigDecryptionException`. The message starts with the value's format
+  and error class (for example `qf1 keyset_missing` or `qf2 key_not_held`) and names the keyset and
+  the fingerprints this runtime holds versus the one the value needs. It never contains a key, the
   ciphertext or the plaintext.
 - **`secrets/` wins.** In datadir mode `secrets/` is loaded after `configs/`, `feature-flags/`,
   `segments/` and `log-levels/`, so a secret replaces a document with the same key in `configs/`.
   Over the network, entries of type `secret` are read the same way.
 - **Telemetry never sees the plaintext.** Evaluation summaries report a secret with type `SECRET`
   and its value redacted (`*****` plus a short hash of the stored ciphertext).
-- **qf1 is the only secrets format.** 3.0.0 removed the old `decryptWith` format completely. The
+- **qf2 needs Java 24 or later.** Reading a `qf2:` value needs ML-KEM-768, which the JDK has from
+  Java 24 (checked on Temurin 24 and 25). The SDK itself still runs on Java 17 and adds no
+  dependency. It decides once per process, by testing the JDK's ML-KEM-768 and SHA3-256 against a
+  known answer (never by comparing version numbers), whether it can read qf2. On a runtime that
+  cannot, a `qf2:` value fails that one read with `qf2 unsupported_runtime`, a message that names
+  what is missing and the Java version running; the client still starts, and `qf1:` values keep
+  working, including on a keyset whose variable also holds a `qf2-priv-` entry (that entry is kept
+  but not used). A restricted JCA provider (FIPS mode) that refuses ML-KEM-768 counts as "cannot".
+- **qf1 and qf2 are the only secrets formats.** 3.0.0 removed the old `decryptWith` format completely. The
   SDK no longer looks at a `decryptWith` field: like any unknown field it is ignored, so a
   `configs/` value that still carries it is served as its stored text (the old ciphertext). Move
   old secrets to `secrets/` with the `qfg` CLI before you upgrade.
@@ -165,9 +176,13 @@ String webhookSecret = quonfig.getStringOrThrow("stripe.webhook.secret");
   has an old copy in `configs/` serves that old copy. Over the network an older SDK returns the raw
   `qf1:` string as the value. Upgrade every backend service that reads a secret before you create
   it. sdk-java 3.0.0 is the first release safe to run with a `qf2-priv-` entry in a keyset
-  variable; earlier releases fail every read of that keyset.
-- **Detecting the failure in code.** `QuonfigDecryptionException#errorClass()` returns the qf1
-  class (`key_not_held`, `keyset_missing`, ...).
+  variable; earlier releases fail every read of that keyset. 3.0.x skips that entry and fails a
+  `qf2:` value with `unsupported_version`; the first release that reads qf2 is 3.1.0. Before a
+  keyset's values become qf2, every service that reads it must run sdk-java 3.1.0 or later on Java
+  24 or later. Rolling such a service back to an older SDK or an older Java fails every value on
+  that keyset.
+- **Detecting the failure in code.** `QuonfigDecryptionException#errorClass()` returns the class
+  (`key_not_held`, `keyset_missing`, `unsupported_runtime`, ...) for both formats.
 
 ## Untyped details read
 
