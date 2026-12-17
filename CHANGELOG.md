@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.1.0 - 2026-12-17
+
 ### Added
 
 - **Reads qf2 (post-quantum) secrets** beside qf1 (qfg-71so0.7). A `qf2:` value is encrypted
